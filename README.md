@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/cover.png" alt="Model Fallback (model-fallback-heuristic) — Model switching heuristics for Hermes" width="100%" />
+  <img src="assets/cover.png" alt="Model Fallback Heuristic (model-fallback-heuristic) — Dynamic model switching for Hermes Agent" width="100%" />
 </p>
 
-<h1 align="center">Model Fallback (<code>model-fallback-heuristic</code>) — Model Switching Heuristics for Hermes</h1>
+<h1 align="center">Model Fallback Heuristic (<code>model-fallback-heuristic</code>)</h1>
 
 <p align="center">
   <strong>Dynamic multi-provider model routing, capability heuristics, and zero-LLM-call automatic failover for <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>.</strong>
@@ -39,7 +39,7 @@ If you are relying on a free model and you get **rate-limited (`429`)** or hit a
 > **Fallback Heuristics works even when your primary model is completely offline.**
 > All candidate discovery, filtering, ranking, and `config.yaml` synchronization run deterministically in pure Python **without making a single LLM call**. When a model or provider fails, **the model switch happens automatically** across your existing providers — **your workflows keep going without interruption!**
 
-> 📌 **Remember:** You don't need to hardcode fragile model slugs that might disappear next week. Define *what kind of model you need* (e.g., *"largest parameter count across my configured providers with at least 128k context and tool support"*), and **Model Fallback** resolves the best live candidate automatically.
+> 📌 **Remember:** You don't need to hardcode fragile model slugs that might disappear next week. Define *what kind of model you need* (e.g., *"largest parameter count across my configured providers with at least 128k context and tool support"*), and **Model Fallback Heuristic** resolves the best live candidate automatically.
 
 ---
 
@@ -309,7 +309,7 @@ fallback_providers:
 
 ## 🔌 All Supported Model Providers
 
-**Model Fallback** works with all canonical Hermes providers as well as custom OpenAI-compatible endpoints:
+**Model Fallback Heuristic** works with all canonical Hermes providers as well as custom OpenAI-compatible endpoints:
 
 | Provider ID | Accepted Aliases | Credential / Discovery Source |
 |---|---|---|
