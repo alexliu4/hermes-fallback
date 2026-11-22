@@ -77,11 +77,13 @@ try:
         is_provider_available,
         normalize_provider_name,
         parse_context_length,
+        parse_cost_spec,
         parse_fallback_criteria,
         parse_param_size,
         parse_provider_list,
         resolve_fallback_candidates,
-         resolve_heuristic_entry,
+        resolve_heuristic_entry,
+        select_top_candidates,
     )
     from .onboarding import (
         FREE_PROVIDER_CATALOG_META,
@@ -173,11 +175,13 @@ except ImportError:
         is_provider_available,
         normalize_provider_name,
         parse_context_length,
+        parse_cost_spec,
         parse_fallback_criteria,
         parse_param_size,
         parse_provider_list,
         resolve_fallback_candidates,
         resolve_heuristic_entry,
+        select_top_candidates,
     )
     from onboarding import (  # type: ignore
         FREE_PROVIDER_CATALOG_META,
@@ -220,7 +224,7 @@ def _render_system_prompt_section(_session_info: Mapping[str, Any]) -> str:
     return (
         "Model Fallback Heuristic plugin is active. You can inspect available & free-model providers "
         "(`fallback_heuristic_providers`), resolve ranked fallback candidates across any "
-        "configured provider by provider/context/params/recency/flash/tools/free tier "
+        "configured provider by provider/cost/context/params/recency/flash/tools/free-paid tier "
         "(`fallback_heuristic_resolve`), switch active provider/model (`fallback_heuristic_switch`), "
         "or update persistent heuristic settings (`fallback_heuristic_configure`). "
         "Users can also manage heuristics without an LLM call via `/fallback` or `hermes fallback-heuristic`."
@@ -369,6 +373,7 @@ __all__ = [
     "normalize_provider_name",
     "on_session_start_hook",
     "parse_context_length",
+    "parse_cost_spec",
     "parse_fallback_criteria",
     "parse_param_size",
     "parse_provider_list",
@@ -383,6 +388,7 @@ __all__ = [
     "resolve_per_model_reasoning_effort",
     "save_hermes_config",
     "scoped_fallback_chain",
+    "select_top_candidates",
     "setup_cli_parser",
     "switch_model_with_heuristic",
     "sync_fallback_chain_to_config",

@@ -16,7 +16,9 @@ Key capabilities:
    - context window size (``greatest_context``, ``min_context``, ``max_context``)
    - release recency & version (``latest``, ``latest_flash``)
    - provider preference order (``provider_preference``)
-   - tool-calling support (``require_tools``), pricing tier (``free_only``), flash tier (``flash_only``)
+   - cost & budget (``cheapest``, ``max_cost``, ``paid_only``, ``free_only``)
+   - cross-provider diversity (``one_per_provider``, ``exclude_primary_provider``)
+   - tool-calling support (``require_tools``), flash tier (``flash_only``)
    - vendor/family (``vendor``), model name pattern (``name_filter``), and ``reasoning_effort``
 3. Multi-tier metadata enrichment:
    - Live/cached provider catalogs (OpenRouter, Nous pricing, models.dev, provider_models_cache)
@@ -582,90 +584,95 @@ _DESCRIBE_SORT_BY: dict[str, str] = {
     "latest_flash": "latest flash model",
     "provider_preference": "provider preference",
     "provider": "provider preference",
+    "cheapest": "cheapest cost",
+    "lowest_cost": "cheapest cost",
+    "cost": "cheapest cost",
+    "budget": "cheapest cost",
+    "price": "cheapest cost",
 }
 
 
 # ─── Built-in Cross-Provider Catalog & Metadata ────────────────────────────
 
-# Known model metadata for accurate offline enrichment across all providers:
-# (param_size_b, context_window, supports_tools, is_flash, is_free, release_date, vendor)
+# Known model metadata (with reference USD per-1M token input/output pricing)
+# for accurate offline enrichment across all providers.
 _KNOWN_MODEL_SPECS: dict[str, dict[str, Any]] = {
     # Anthropic
-    "claude-opus-4-6": {"param_size_b": 150.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "release_date": "2026-02-01", "vendor": "anthropic"},
-    "claude-sonnet-4-6": {"param_size_b": 70.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "release_date": "2026-02-15", "vendor": "anthropic"},
-    "claude-opus-4-5-20251101": {"param_size_b": 140.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2025-11-01", "vendor": "anthropic"},
-    "claude-sonnet-4-5-20250929": {"param_size_b": 70.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2025-09-29", "vendor": "anthropic"},
-    "claude-haiku-4-5-20251001": {"param_size_b": 12.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "release_date": "2025-10-01", "vendor": "anthropic"},
-    "claude-sonnet-4-20250514": {"param_size_b": 70.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2025-05-14", "vendor": "anthropic"},
-    "claude-opus-4-20250514": {"param_size_b": 130.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2025-05-14", "vendor": "anthropic"},
-    "claude-3-7-sonnet-20250219": {"param_size_b": 70.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2025-02-19", "vendor": "anthropic"},
+    "claude-opus-4-6": {"param_size_b": 150.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 5.0, "output_cost_per_m": 25.0, "release_date": "2026-02-01", "vendor": "anthropic"},
+    "claude-sonnet-4-6": {"param_size_b": 70.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 3.0, "output_cost_per_m": 15.0, "release_date": "2026-02-15", "vendor": "anthropic"},
+    "claude-opus-4-5-20251101": {"param_size_b": 140.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 5.0, "output_cost_per_m": 25.0, "release_date": "2025-11-01", "vendor": "anthropic"},
+    "claude-sonnet-4-5-20250929": {"param_size_b": 70.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 3.0, "output_cost_per_m": 15.0, "release_date": "2025-09-29", "vendor": "anthropic"},
+    "claude-haiku-4-5-20251001": {"param_size_b": 12.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 1.0, "output_cost_per_m": 5.0, "release_date": "2025-10-01", "vendor": "anthropic"},
+    "claude-sonnet-4-20250514": {"param_size_b": 70.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 3.0, "output_cost_per_m": 15.0, "release_date": "2025-05-14", "vendor": "anthropic"},
+    "claude-opus-4-20250514": {"param_size_b": 130.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 15.0, "output_cost_per_m": 75.0, "release_date": "2025-05-14", "vendor": "anthropic"},
+    "claude-3-7-sonnet-20250219": {"param_size_b": 70.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 3.0, "output_cost_per_m": 15.0, "release_date": "2025-02-19", "vendor": "anthropic"},
     # OpenAI / Codex
-    "gpt-5.4": {"param_size_b": 200.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "release_date": "2026-03-01", "vendor": "openai"},
-    "gpt-5.4-pro": {"param_size_b": 250.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "release_date": "2026-03-01", "vendor": "openai"},
-    "gpt-5.4-mini": {"param_size_b": 20.0, "context_window": 400000, "supports_tools": True, "is_flash": True, "release_date": "2026-03-01", "vendor": "openai"},
-    "gpt-5.4-nano": {"param_size_b": 4.0, "context_window": 400000, "supports_tools": True, "is_flash": True, "release_date": "2026-03-01", "vendor": "openai"},
-    "gpt-5.3-codex": {"param_size_b": 180.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "release_date": "2026-02-01", "vendor": "openai"},
-    "gpt-5.3-codex-spark": {"param_size_b": 35.0, "context_window": 400000, "supports_tools": True, "is_flash": True, "release_date": "2026-02-10", "vendor": "openai"},
-    "gpt-5.2-codex": {"param_size_b": 160.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "release_date": "2026-01-15", "vendor": "openai"},
-    "gpt-5.2": {"param_size_b": 160.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "release_date": "2026-01-10", "vendor": "openai"},
-    "gpt-5.1-codex-max": {"param_size_b": 175.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "release_date": "2025-12-01", "vendor": "openai"},
-    "gpt-5.1-codex-mini": {"param_size_b": 18.0, "context_window": 256000, "supports_tools": True, "is_flash": True, "release_date": "2025-12-01", "vendor": "openai"},
-    "gpt-4.1": {"param_size_b": 120.0, "context_window": 1047576, "supports_tools": True, "is_flash": False, "release_date": "2025-04-14", "vendor": "openai"},
-    "gpt-4.1-mini": {"param_size_b": 16.0, "context_window": 1047576, "supports_tools": True, "is_flash": True, "release_date": "2025-04-14", "vendor": "openai"},
-    "gpt-4.1-nano": {"param_size_b": 3.0, "context_window": 1047576, "supports_tools": True, "is_flash": True, "release_date": "2025-04-14", "vendor": "openai"},
-    "gpt-4o": {"param_size_b": 100.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "release_date": "2024-11-20", "vendor": "openai"},
-    "gpt-4o-mini": {"param_size_b": 8.0, "context_window": 128000, "supports_tools": True, "is_flash": True, "release_date": "2024-07-18", "vendor": "openai"},
-    "o3": {"param_size_b": 150.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2025-04-16", "vendor": "openai"},
-    "o4-mini": {"param_size_b": 24.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "release_date": "2025-04-16", "vendor": "openai"},
+    "gpt-5.4": {"param_size_b": 200.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.5, "output_cost_per_m": 15.0, "release_date": "2026-03-01", "vendor": "openai"},
+    "gpt-5.4-pro": {"param_size_b": 250.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "input_cost_per_m": 15.0, "output_cost_per_m": 60.0, "release_date": "2026-03-01", "vendor": "openai"},
+    "gpt-5.4-mini": {"param_size_b": 20.0, "context_window": 400000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.75, "output_cost_per_m": 4.5, "release_date": "2026-03-01", "vendor": "openai"},
+    "gpt-5.4-nano": {"param_size_b": 4.0, "context_window": 400000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.2, "output_cost_per_m": 1.25, "release_date": "2026-03-01", "vendor": "openai"},
+    "gpt-5.3-codex": {"param_size_b": 180.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.0, "output_cost_per_m": 10.0, "release_date": "2026-02-01", "vendor": "openai"},
+    "gpt-5.3-codex-spark": {"param_size_b": 35.0, "context_window": 400000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.5, "output_cost_per_m": 2.5, "release_date": "2026-02-10", "vendor": "openai"},
+    "gpt-5.2-codex": {"param_size_b": 160.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 1.75, "output_cost_per_m": 14.0, "release_date": "2026-01-15", "vendor": "openai"},
+    "gpt-5.2": {"param_size_b": 160.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 1.75, "output_cost_per_m": 14.0, "release_date": "2026-01-10", "vendor": "openai"},
+    "gpt-5.1-codex-max": {"param_size_b": 175.0, "context_window": 400000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.5, "output_cost_per_m": 15.0, "release_date": "2025-12-01", "vendor": "openai"},
+    "gpt-5.1-codex-mini": {"param_size_b": 18.0, "context_window": 256000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.25, "output_cost_per_m": 2.0, "release_date": "2025-12-01", "vendor": "openai"},
+    "gpt-4.1": {"param_size_b": 120.0, "context_window": 1047576, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.0, "output_cost_per_m": 8.0, "release_date": "2025-04-14", "vendor": "openai"},
+    "gpt-4.1-mini": {"param_size_b": 16.0, "context_window": 1047576, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.4, "output_cost_per_m": 1.6, "release_date": "2025-04-14", "vendor": "openai"},
+    "gpt-4.1-nano": {"param_size_b": 3.0, "context_window": 1047576, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.1, "output_cost_per_m": 0.4, "release_date": "2025-04-14", "vendor": "openai"},
+    "gpt-4o": {"param_size_b": 100.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.5, "output_cost_per_m": 10.0, "release_date": "2024-11-20", "vendor": "openai"},
+    "gpt-4o-mini": {"param_size_b": 8.0, "context_window": 128000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.15, "output_cost_per_m": 0.6, "release_date": "2024-07-18", "vendor": "openai"},
+    "o3": {"param_size_b": 150.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.0, "output_cost_per_m": 8.0, "release_date": "2025-04-16", "vendor": "openai"},
+    "o4-mini": {"param_size_b": 24.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 1.1, "output_cost_per_m": 4.4, "release_date": "2025-04-16", "vendor": "openai"},
     # Google Gemini
-    "gemini-3.1-pro-preview": {"param_size_b": 140.0, "context_window": 2097152, "supports_tools": True, "is_flash": False, "release_date": "2026-02-20", "vendor": "google"},
-    "gemini-3-pro-preview": {"param_size_b": 130.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "release_date": "2025-12-15", "vendor": "google"},
-    "gemini-3-flash-preview": {"param_size_b": 24.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "release_date": "2025-12-15", "vendor": "google"},
-    "gemini-3.1-flash-lite-preview": {"param_size_b": 8.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "release_date": "2026-02-20", "vendor": "google"},
-    "gemini-2.5-pro": {"param_size_b": 110.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "release_date": "2025-06-01", "vendor": "google"},
-    "gemini-2.5-flash": {"param_size_b": 20.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "release_date": "2025-06-01", "vendor": "google"},
-    "gemini-2.5-flash-lite": {"param_size_b": 7.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "release_date": "2025-06-15", "vendor": "google"},
-    "gemini-2.0-flash": {"param_size_b": 15.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "release_date": "2025-02-05", "vendor": "google"},
+    "gemini-3.1-pro-preview": {"param_size_b": 140.0, "context_window": 2097152, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.0, "output_cost_per_m": 12.0, "release_date": "2026-02-20", "vendor": "google"},
+    "gemini-3-pro-preview": {"param_size_b": 130.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "input_cost_per_m": 2.0, "output_cost_per_m": 12.0, "release_date": "2025-12-15", "vendor": "google"},
+    "gemini-3-flash-preview": {"param_size_b": 24.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.5, "output_cost_per_m": 3.0, "release_date": "2025-12-15", "vendor": "google"},
+    "gemini-3.1-flash-lite-preview": {"param_size_b": 8.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.1, "output_cost_per_m": 0.4, "release_date": "2026-02-20", "vendor": "google"},
+    "gemini-2.5-pro": {"param_size_b": 110.0, "context_window": 1048576, "supports_tools": True, "is_flash": False, "input_cost_per_m": 1.25, "output_cost_per_m": 10.0, "release_date": "2025-06-01", "vendor": "google"},
+    "gemini-2.5-flash": {"param_size_b": 20.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.3, "output_cost_per_m": 2.5, "release_date": "2025-06-01", "vendor": "google"},
+    "gemini-2.5-flash-lite": {"param_size_b": 7.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.1, "output_cost_per_m": 0.4, "release_date": "2025-06-15", "vendor": "google"},
+    "gemini-2.0-flash": {"param_size_b": 15.0, "context_window": 1048576, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.1, "output_cost_per_m": 0.4, "release_date": "2025-02-05", "vendor": "google"},
     # DeepSeek
-    "deepseek-chat": {"param_size_b": 671.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "release_date": "2025-03-24", "vendor": "deepseek"},
-    "deepseek-reasoner": {"param_size_b": 671.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "release_date": "2025-05-28", "vendor": "deepseek"},
-    "deepseek-v3.2": {"param_size_b": 671.0, "context_window": 163840, "supports_tools": True, "is_flash": False, "release_date": "2025-12-01", "vendor": "deepseek"},
-    "deepseek-r1": {"param_size_b": 671.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "release_date": "2025-05-28", "vendor": "deepseek"},
+    "deepseek-chat": {"param_size_b": 671.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.28, "output_cost_per_m": 0.42, "release_date": "2025-03-24", "vendor": "deepseek"},
+    "deepseek-reasoner": {"param_size_b": 671.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.55, "output_cost_per_m": 2.19, "release_date": "2025-05-28", "vendor": "deepseek"},
+    "deepseek-v3.2": {"param_size_b": 671.0, "context_window": 163840, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.28, "output_cost_per_m": 0.42, "release_date": "2025-12-01", "vendor": "deepseek"},
+    "deepseek-r1": {"param_size_b": 671.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.55, "output_cost_per_m": 2.19, "release_date": "2025-05-28", "vendor": "deepseek"},
     # Z.ai / GLM
-    "glm-5": {"param_size_b": 350.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2026-01-20", "vendor": "z-ai"},
-    "glm-5-turbo": {"param_size_b": 120.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "release_date": "2026-02-01", "vendor": "z-ai"},
-    "glm-4.7": {"param_size_b": 200.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "release_date": "2025-11-10", "vendor": "z-ai"},
-    "glm-4.7-flash": {"param_size_b": 18.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "is_free": True, "release_date": "2025-11-15", "vendor": "z-ai"},
-    "glm-4.5": {"param_size_b": 355.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "release_date": "2025-07-28", "vendor": "z-ai"},
-    "glm-4.5-air": {"param_size_b": 106.0, "context_window": 128000, "supports_tools": True, "is_flash": True, "release_date": "2025-07-28", "vendor": "z-ai"},
-    "glm-4.5-flash": {"param_size_b": 12.0, "context_window": 128000, "supports_tools": True, "is_flash": True, "is_free": True, "release_date": "2025-08-01", "vendor": "z-ai"},
+    "glm-5": {"param_size_b": 350.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 1.0, "output_cost_per_m": 3.2, "release_date": "2026-01-20", "vendor": "z-ai"},
+    "glm-5-turbo": {"param_size_b": 120.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.4, "output_cost_per_m": 1.2, "release_date": "2026-02-01", "vendor": "z-ai"},
+    "glm-4.7": {"param_size_b": 200.0, "context_window": 200000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.6, "output_cost_per_m": 2.2, "release_date": "2025-11-10", "vendor": "z-ai"},
+    "glm-4.7-flash": {"param_size_b": 18.0, "context_window": 200000, "supports_tools": True, "is_flash": True, "is_free": True, "input_cost_per_m": 0.0, "output_cost_per_m": 0.0, "release_date": "2025-11-15", "vendor": "z-ai"},
+    "glm-4.5": {"param_size_b": 355.0, "context_window": 128000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.6, "output_cost_per_m": 2.2, "release_date": "2025-07-28", "vendor": "z-ai"},
+    "glm-4.5-air": {"param_size_b": 106.0, "context_window": 128000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.2, "output_cost_per_m": 1.1, "release_date": "2025-07-28", "vendor": "z-ai"},
+    "glm-4.5-flash": {"param_size_b": 12.0, "context_window": 128000, "supports_tools": True, "is_flash": True, "is_free": True, "input_cost_per_m": 0.0, "output_cost_per_m": 0.0, "release_date": "2025-08-01", "vendor": "z-ai"},
     # Kimi / Moonshot
-    "kimi-k2.5": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "release_date": "2026-01-25", "vendor": "moonshotai"},
-    "kimi-k2-thinking": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "release_date": "2025-11-06", "vendor": "moonshotai"},
-    "kimi-k2-thinking-turbo": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": True, "release_date": "2025-11-10", "vendor": "moonshotai"},
-    "kimi-k2-turbo-preview": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": True, "release_date": "2025-09-05", "vendor": "moonshotai"},
-    "kimi-k2-0905-preview": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "release_date": "2025-09-05", "vendor": "moonshotai"},
+    "kimi-k2.5": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.6, "output_cost_per_m": 2.5, "release_date": "2026-01-25", "vendor": "moonshotai"},
+    "kimi-k2-thinking": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.6, "output_cost_per_m": 2.5, "release_date": "2025-11-06", "vendor": "moonshotai"},
+    "kimi-k2-thinking-turbo": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": True, "input_cost_per_m": 1.15, "output_cost_per_m": 8.0, "release_date": "2025-11-10", "vendor": "moonshotai"},
+    "kimi-k2-turbo-preview": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": True, "input_cost_per_m": 1.15, "output_cost_per_m": 8.0, "release_date": "2025-09-05", "vendor": "moonshotai"},
+    "kimi-k2-0905-preview": {"param_size_b": 1000.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.6, "output_cost_per_m": 2.5, "release_date": "2025-09-05", "vendor": "moonshotai"},
     # MiniMax
-    "minimax-m2.7": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "release_date": "2026-02-10", "vendor": "minimax"},
-    "minimax-m2.7-highspeed": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": True, "release_date": "2026-02-10", "vendor": "minimax"},
-    "minimax-m2.5": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "release_date": "2025-12-01", "vendor": "minimax"},
-    "minimax-m2.5-highspeed": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": True, "release_date": "2025-12-01", "vendor": "minimax"},
-    "minimax-m2.1": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "release_date": "2025-10-01", "vendor": "minimax"},
+    "minimax-m2.7": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.3, "output_cost_per_m": 1.2, "release_date": "2026-02-10", "vendor": "minimax"},
+    "minimax-m2.7-highspeed": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.6, "output_cost_per_m": 2.4, "release_date": "2026-02-10", "vendor": "minimax"},
+    "minimax-m2.5": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.3, "output_cost_per_m": 1.2, "release_date": "2025-12-01", "vendor": "minimax"},
+    "minimax-m2.5-highspeed": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.6, "output_cost_per_m": 2.4, "release_date": "2025-12-01", "vendor": "minimax"},
+    "minimax-m2.1": {"param_size_b": 456.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.3, "output_cost_per_m": 1.2, "release_date": "2025-10-01", "vendor": "minimax"},
     # xAI / Grok
-    "grok-4": {"param_size_b": 300.0, "context_window": 256000, "supports_tools": True, "is_flash": False, "release_date": "2025-07-09", "vendor": "xai"},
-    "grok-4-fast": {"param_size_b": 70.0, "context_window": 2000000, "supports_tools": True, "is_flash": True, "release_date": "2025-09-19", "vendor": "xai"},
-    "grok-code-fast-1": {"param_size_b": 40.0, "context_window": 256000, "supports_tools": True, "is_flash": True, "release_date": "2025-08-26", "vendor": "xai"},
-    "grok-3": {"param_size_b": 200.0, "context_window": 131072, "supports_tools": True, "is_flash": False, "release_date": "2025-02-17", "vendor": "xai"},
-    "grok-3-mini": {"param_size_b": 20.0, "context_window": 131072, "supports_tools": True, "is_flash": True, "release_date": "2025-02-17", "vendor": "xai"},
+    "grok-4": {"param_size_b": 300.0, "context_window": 256000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 3.0, "output_cost_per_m": 15.0, "release_date": "2025-07-09", "vendor": "xai"},
+    "grok-4-fast": {"param_size_b": 70.0, "context_window": 2000000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.2, "output_cost_per_m": 0.5, "release_date": "2025-09-19", "vendor": "xai"},
+    "grok-code-fast-1": {"param_size_b": 40.0, "context_window": 256000, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.2, "output_cost_per_m": 1.5, "release_date": "2025-08-26", "vendor": "xai"},
+    "grok-3": {"param_size_b": 200.0, "context_window": 131072, "supports_tools": True, "is_flash": False, "input_cost_per_m": 3.0, "output_cost_per_m": 15.0, "release_date": "2025-02-17", "vendor": "xai"},
+    "grok-3-mini": {"param_size_b": 20.0, "context_window": 131072, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.3, "output_cost_per_m": 0.5, "release_date": "2025-02-17", "vendor": "xai"},
     # Alibaba / Qwen
-    "qwen3-max": {"param_size_b": 400.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "release_date": "2025-09-24", "vendor": "qwen"},
-    "qwen3-coder-plus": {"param_size_b": 480.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "release_date": "2025-07-23", "vendor": "qwen"},
-    "qwen3-coder-flash": {"param_size_b": 30.0, "context_window": 262144, "supports_tools": True, "is_flash": True, "release_date": "2025-08-01", "vendor": "qwen"},
-    "qwen3.5-plus": {"param_size_b": 235.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "release_date": "2026-01-15", "vendor": "qwen"},
-    "qwen3-235b-a22b": {"param_size_b": 235.0, "context_window": 131072, "supports_tools": True, "is_flash": False, "release_date": "2025-04-29", "vendor": "qwen"},
+    "qwen3-max": {"param_size_b": 400.0, "context_window": 262144, "supports_tools": True, "is_flash": False, "input_cost_per_m": 1.2, "output_cost_per_m": 6.0, "release_date": "2025-09-24", "vendor": "qwen"},
+    "qwen3-coder-plus": {"param_size_b": 480.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 1.0, "output_cost_per_m": 5.0, "release_date": "2025-07-23", "vendor": "qwen"},
+    "qwen3-coder-flash": {"param_size_b": 30.0, "context_window": 262144, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.3, "output_cost_per_m": 1.5, "release_date": "2025-08-01", "vendor": "qwen"},
+    "qwen3.5-plus": {"param_size_b": 235.0, "context_window": 1000000, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.4, "output_cost_per_m": 1.2, "release_date": "2026-01-15", "vendor": "qwen"},
+    "qwen3-235b-a22b": {"param_size_b": 235.0, "context_window": 131072, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.2, "output_cost_per_m": 0.6, "release_date": "2025-04-29", "vendor": "qwen"},
     # Xiaomi MiMo
-    "mimo-v2-pro": {"param_size_b": 72.0, "context_window": 131072, "supports_tools": True, "is_flash": False, "release_date": "2026-01-10", "vendor": "xiaomi"},
-    "mimo-v2-flash": {"param_size_b": 7.0, "context_window": 131072, "supports_tools": True, "is_flash": True, "release_date": "2026-01-10", "vendor": "xiaomi"},
+    "mimo-v2-pro": {"param_size_b": 72.0, "context_window": 131072, "supports_tools": True, "is_flash": False, "input_cost_per_m": 0.5, "output_cost_per_m": 1.5, "release_date": "2026-01-10", "vendor": "xiaomi"},
+    "mimo-v2-flash": {"param_size_b": 7.0, "context_window": 131072, "supports_tools": True, "is_flash": True, "input_cost_per_m": 0.1, "output_cost_per_m": 0.3, "release_date": "2026-01-10", "vendor": "xiaomi"},
 }
 
 _BUILTIN_PROVIDER_CATALOGS: dict[str, list[str]] = {
@@ -943,6 +950,10 @@ class FallbackCriteria:
     prefer_current_provider: bool = False
     current_provider: Optional[str] = None
     free_only: bool = True
+    paid_only: bool = False
+    max_cost: float = 0.0
+    one_per_provider: bool = False
+    exclude_primary_provider: bool = False
     require_tools: bool = True
     flash_only: bool = False
     name_filter: str = ""
@@ -973,6 +984,10 @@ class FallbackCriteria:
             parts.append(f"provider:{self.provider}")
         if self.exclude_providers:
             parts.append(f"exclude_providers:{','.join(self.exclude_providers)}")
+        if self.exclude_primary_provider:
+            parts.append("exclude_primary_provider")
+        if self.one_per_provider:
+            parts.append("one_per_provider")
         if not self.allow_provider_switch:
             parts.append("no_provider_switch")
         if self.flash_only:
@@ -989,6 +1004,10 @@ class FallbackCriteria:
 
         if self.free_only:
             parts.append("free")
+        elif self.paid_only:
+            parts.append("paid_only")
+        if self.max_cost > 0:
+            parts.append(f"max_cost:${self.max_cost:g}/M")
         if self.min_context:
             parts.append(f"min_ctx:{self.min_context}")
         if self.max_context:
@@ -1016,6 +1035,8 @@ class ModelCandidateMetadata:
     name: str = ""
     provider: str = ""
     is_free: bool = False
+    input_cost_per_m: Optional[float] = None
+    output_cost_per_m: Optional[float] = None
     context_window: int = 0
     param_size_b: Optional[float] = None
     release_date: str = ""
@@ -1030,6 +1051,21 @@ class ModelCandidateMetadata:
     def __post_init__(self):
         if not self.name:
             self.name = self.id
+
+    @property
+    def blended_cost_per_m(self) -> Optional[float]:
+        """Effective USD per 1M tokens (3:1 input:output weighted for agentic tool loops)."""
+        if self.is_free:
+            return 0.0
+        inp = self.input_cost_per_m
+        out = self.output_cost_per_m
+        if inp is not None and out is not None:
+            return round((3.0 * inp + out) / 4.0, 6)
+        if inp is not None:
+            return round(inp, 6)
+        if out is not None:
+            return round(out, 6)
+        return None
 
 
 # ─── Regex Extractors ───────────────────────────────────────────────────────
@@ -1239,6 +1275,24 @@ def _parse_param_size_spec(raw_val: Any) -> float:
         return 0.0
 
 
+def _parse_cost_spec(raw_val: Any) -> float:
+    """Parse USD cost per 1M tokens such as 5, '5.0', '$2.50', '2.5/m', '3/1m'."""
+    if isinstance(raw_val, bool):
+        return 0.0
+    if isinstance(raw_val, (int, float)):
+        return max(0.0, float(raw_val))
+    s = str(raw_val or "").strip().lower()
+    if not s:
+        return 0.0
+    s = s.lstrip("$").strip()
+    s = re.sub(r"\s*/\s*(?:1\s*m|1m|m|million|mtok)$", "", s).strip()
+    s = s.rstrip("$").strip()
+    try:
+        return max(0.0, float(s))
+    except ValueError:
+        return 0.0
+
+
 # ─── Criteria Parsing ───────────────────────────────────────────────────────
 
 
@@ -1339,6 +1393,44 @@ def _apply_dict_fields(
         criteria.free_only = bool(raw["free_only"])
         explicit_free_Ref[0] = True
 
+    for paid_key in ("paid_only", "exclude_free"):
+        if paid_key in raw_dict:
+            criteria.paid_only = bool(raw_dict[paid_key])
+            if criteria.paid_only:
+                criteria.free_only = False
+                explicit_free_Ref[0] = True
+            break
+        if paid_key in raw:
+            criteria.paid_only = bool(raw[paid_key])
+            if criteria.paid_only:
+                criteria.free_only = False
+                explicit_free_Ref[0] = True
+            break
+
+    for cost_key in ("max_cost", "max_price", "max_cost_per_m", "budget"):
+        if cost_key in raw_dict:
+            criteria.max_cost = _parse_cost_spec(raw_dict[cost_key])
+            break
+        if cost_key in raw:
+            criteria.max_cost = _parse_cost_spec(raw[cost_key])
+            break
+
+    for opp_key in ("one_per_provider", "unique_providers", "diversify_providers"):
+        if opp_key in raw_dict:
+            criteria.one_per_provider = bool(raw_dict[opp_key])
+            break
+        if opp_key in raw:
+            criteria.one_per_provider = bool(raw[opp_key])
+            break
+
+    for ex_prim_key in ("exclude_primary_provider", "different_provider", "cross_provider_only"):
+        if ex_prim_key in raw_dict:
+            criteria.exclude_primary_provider = bool(raw_dict[ex_prim_key])
+            break
+        if ex_prim_key in raw:
+            criteria.exclude_primary_provider = bool(raw[ex_prim_key])
+            break
+
     if "require_tools" in raw_dict:
         criteria.require_tools = bool(raw_dict["require_tools"])
     elif "require_tools" in raw:
@@ -1434,9 +1526,22 @@ def _apply_shorthand_tokens(
     if "free" in parts:
         criteria.free_only = True
         explicit_free_ref[0] = True
+    elif "paid_only" in cleaned or "exclude_free" in cleaned:
+        criteria.paid_only = True
+        criteria.free_only = False
+        explicit_free_ref[0] = True
     elif "paid" in parts or "any_tier" in parts or "all_tiers" in parts:
         criteria.free_only = False
         explicit_free_ref[0] = True
+
+    if "one_per_provider" in cleaned or "unique_providers" in cleaned:
+        criteria.one_per_provider = True
+    if (
+        "exclude_primary_provider" in cleaned
+        or "different_provider" in cleaned
+        or "cross_provider_only" in cleaned
+    ):
+        criteria.exclude_primary_provider = True
 
     if "flash" in parts:
         criteria.flash_only = True
@@ -1457,6 +1562,10 @@ def _apply_shorthand_tokens(
         "min_params" in cleaned and not re.search(r"min_params[:=]\d", cleaned)
     ):
         criteria.sort_by = "smallest"
+    elif any(
+        k in cleaned for k in ("cheapest", "lowest_cost", "lowest_price", "min_cost")
+    ) or ("budget" in parts):
+        criteria.sort_by = "cheapest"
     elif any(k in cleaned for k in ("latest_flash", "newest_flash")):
         criteria.sort_by = "latest_flash"
         criteria.flash_only = True
@@ -1523,6 +1632,39 @@ def _apply_shorthand_string(
     if m:
         criteria.free_only = m.group(1) in ("true", "yes", "1")
         explicit_free_ref[0] = True
+        cleaned = cleaned[: m.start()] + " " + cleaned[m.end() :]
+
+    m = re.search(r"(?:paid_only|exclude_free)[:=](true|false|yes|no|1|0)", cleaned)
+    if m:
+        val = m.group(1) in ("true", "yes", "1")
+        criteria.paid_only = val
+        if val:
+            criteria.free_only = False
+            explicit_free_ref[0] = True
+        cleaned = cleaned[: m.start()] + " " + cleaned[m.end() :]
+
+    m = re.search(
+        r"(?:max_cost_per_m|max_cost|max_price|budget)[:=]\$?([0-9]+(?:\.[0-9]+)?)(?:\s*/\s*(?:1\s*m|1m|m|million|mtok))?",
+        cleaned,
+    )
+    if m:
+        criteria.max_cost = _parse_cost_spec(m.group(1))
+        cleaned = cleaned[: m.start()] + " " + cleaned[m.end() :]
+
+    m = re.search(
+        r"(?:one_per_provider|unique_providers|diversify_providers)[:=](true|false|yes|no|1|0)",
+        cleaned,
+    )
+    if m:
+        criteria.one_per_provider = m.group(1) in ("true", "yes", "1")
+        cleaned = cleaned[: m.start()] + " " + cleaned[m.end() :]
+
+    m = re.search(
+        r"(?:exclude_primary_provider|different_provider|cross_provider_only)[:=](true|false|yes|no|1|0)",
+        cleaned,
+    )
+    if m:
+        criteria.exclude_primary_provider = m.group(1) in ("true", "yes", "1")
         cleaned = cleaned[: m.start()] + " " + cleaned[m.end() :]
 
     m = re.search(r"(?:require_tools|tools)[:=](true|false|yes|no|1|0)", cleaned)
@@ -1665,6 +1807,11 @@ def _enrich_from_known_specs(meta: ModelCandidateMetadata, model_id: str) -> Non
         meta.is_flash = True
     if spec.get("is_free") is not None and spec["is_free"]:
         meta.is_free = True
+    if not meta.is_free:
+        if spec.get("input_cost_per_m") is not None and meta.input_cost_per_m is None:
+            meta.input_cost_per_m = float(spec["input_cost_per_m"])
+        if spec.get("output_cost_per_m") is not None and meta.output_cost_per_m is None:
+            meta.output_cost_per_m = float(spec["output_cost_per_m"])
     if spec.get("release_date") and not meta.release_date:
         meta.release_date = str(spec["release_date"])
         try:
@@ -1680,6 +1827,25 @@ def _enrich_from_known_specs(meta: ModelCandidateMetadata, model_id: str) -> Non
         meta.source = "builtin_spec"
 
 
+def _apply_openrouter_pricing(meta: ModelCandidateMetadata, pricing: Any) -> None:
+    """Populate per-1M token costs and free flag from an OpenRouter per-token pricing dict."""
+    if not isinstance(pricing, dict):
+        return
+    try:
+        raw_p = pricing.get("prompt")
+        raw_c = pricing.get("completion")
+        p_val = float(raw_p) if raw_p is not None and raw_p != "" else None
+        c_val = float(raw_c) if raw_c is not None and raw_c != "" else None
+        if p_val is not None and p_val >= 0:
+            meta.input_cost_per_m = round(p_val * 1_000_000.0, 6)
+        if c_val is not None and c_val >= 0:
+            meta.output_cost_per_m = round(c_val * 1_000_000.0, 6)
+        if p_val is not None and c_val is not None and p_val == 0.0 and c_val == 0.0:
+            meta.is_free = True
+    except (ValueError, TypeError):
+        pass
+
+
 def _enrich_from_raw_item(meta: ModelCandidateMetadata, model_id: str, raw_item: dict[str, Any]) -> None:
     """Extract metadata from raw OpenRouter API payload."""
     meta.name = str(raw_item.get("name") or model_id)
@@ -1693,15 +1859,7 @@ def _enrich_from_raw_item(meta: ModelCandidateMetadata, model_id: str, raw_item:
             meta.created_ts = float(raw_item["created"])
         except (ValueError, TypeError):
             pass
-    pricing = raw_item.get("pricing")
-    if isinstance(pricing, dict):
-        try:
-            prompt_cost = float(pricing.get("prompt", 0))
-            comp_cost = float(pricing.get("completion", 0))
-            if prompt_cost == 0 and comp_cost == 0:
-                meta.is_free = True
-        except (ValueError, TypeError):
-            pass
+    _apply_openrouter_pricing(meta, raw_item.get("pricing"))
     params = raw_item.get("supported_parameters")
     if isinstance(params, list):
         meta.supports_tools = "tools" in params
@@ -1732,15 +1890,7 @@ def _enrich_from_openrouter_cache(meta: ModelCandidateMetadata, model_id: str) -
                         meta.context_window = int(entry["context_length"])
                     except (ValueError, TypeError):
                         pass
-                pricing = entry.get("pricing")
-                if isinstance(pricing, dict):
-                    try:
-                        prompt_cost = float(pricing.get("prompt", 0) or 0)
-                        comp_cost = float(pricing.get("completion", 0) or 0)
-                        if prompt_cost == 0 and comp_cost == 0:
-                            meta.is_free = True
-                    except (ValueError, TypeError):
-                        pass
+                _apply_openrouter_pricing(meta, entry.get("pricing"))
                 params = entry.get("supported_parameters")
                 if isinstance(params, list):
                     meta.supports_tools = "tools" in params
@@ -1802,13 +1952,25 @@ def _enrich_from_models_dev(meta: ModelCandidateMetadata, model_id: str, provide
                 except (ValueError, TypeError):
                     pass
             cost_block = m_info.get("cost") if isinstance(m_info.get("cost"), dict) else {}
-            if (
-                "input" in cost_block
-                and "output" in cost_block
-                and float(cost_block.get("input") or 0) == 0
-                and float(cost_block.get("output") or 0) == 0
-            ):
-                meta.is_free = True
+            if "input" in cost_block or "output" in cost_block:
+                try:
+                    raw_in = cost_block.get("input")
+                    raw_out = cost_block.get("output")
+                    in_val = float(raw_in) if raw_in is not None and raw_in != "" else None
+                    out_val = float(raw_out) if raw_out is not None and raw_out != "" else None
+                    if in_val is not None and in_val >= 0 and meta.input_cost_per_m is None:
+                        meta.input_cost_per_m = round(in_val, 6)
+                    if out_val is not None and out_val >= 0 and meta.output_cost_per_m is None:
+                        meta.output_cost_per_m = round(out_val, 6)
+                    if (
+                        in_val is not None
+                        and out_val is not None
+                        and in_val == 0.0
+                        and out_val == 0.0
+                    ):
+                        meta.is_free = True
+                except (ValueError, TypeError):
+                    pass
             if m_info.get("tool_call") is not None:
                 meta.supports_tools = bool(m_info["tool_call"])
             if meta.source == "heuristic":
@@ -1870,6 +2032,9 @@ def enrich_model_metadata(
     if isinstance(raw_item, dict):
         _enrich_from_raw_item(meta, model_id, raw_item)
         _enrich_from_known_specs(meta, model_id)
+        if meta.is_free:
+            meta.input_cost_per_m = 0.0
+            meta.output_cost_per_m = 0.0
         return meta
 
     if provider_norm == "openrouter":
@@ -1889,6 +2054,10 @@ def enrich_model_metadata(
             for fam in ("qwen", "llama", "deepseek", "mistral", "glm", "hermes", "function", "tool")
         ):
             meta.supports_tools = True
+
+    if meta.is_free:
+        meta.input_cost_per_m = 0.0
+        meta.output_cost_per_m = 0.0
 
     if meta.context_window <= 0:
         lower_id = model_id.lower()
@@ -1930,6 +2099,8 @@ def _gather_nous_candidates(
                     cand = enrich_model_metadata(mid, provider="nous")
                     if is_free_model_slug(mid):
                         cand.is_free = True
+                        cand.input_cost_per_m = 0.0
+                        cand.output_cost_per_m = 0.0
                         cand.supports_tools = True
                     candidates_by_id[mid] = cand
     except Exception as exc:
@@ -1940,6 +2111,8 @@ def _gather_nous_candidates(
             cand = enrich_model_metadata(mid, provider="nous")
             if is_free_model_slug(mid):
                 cand.is_free = True
+                cand.input_cost_per_m = 0.0
+                cand.output_cost_per_m = 0.0
                 cand.supports_tools = True
             candidates_by_id[mid] = cand
 
@@ -1979,6 +2152,8 @@ def _load_openrouter_static_catalog(provider_norm: str) -> dict[str, ModelCandid
         cand = enrich_model_metadata(mid, provider=provider_norm)
         if desc == "free" or mid.endswith(":free"):
             cand.is_free = True
+            cand.input_cost_per_m = 0.0
+            cand.output_cost_per_m = 0.0
             if not cand.supports_tools:
                 cand.supports_tools = True
         candidates_by_id[mid] = cand
@@ -2003,6 +2178,8 @@ def _load_openrouter_disk_catalog(provider_norm: str) -> dict[str, ModelCandidat
                     cand = enrich_model_metadata(mid, provider=provider_norm)
                     if ":free" in mid or "free" in str(item.get("description") or "").lower():
                         cand.is_free = True
+                        cand.input_cost_per_m = 0.0
+                        cand.output_cost_per_m = 0.0
                     candidates_by_id[mid] = cand
             if candidates_by_id:
                 break
@@ -2240,6 +2417,17 @@ def _key_latest_flash(c: ModelCandidateMetadata) -> tuple[Any, ...]:
     )
 
 
+def _key_cheapest(c: ModelCandidateMetadata) -> tuple[Any, ...]:
+    cost = c.blended_cost_per_m
+    return (
+        1 if cost is not None else 0,
+        -cost if cost is not None else -999999.0,
+        c.param_size_b if c.param_size_b is not None else 1.0,
+        c.context_window,
+        c.created_ts,
+    )
+
+
 _SORT_KEY_DISPATCH: dict[str, Callable[[ModelCandidateMetadata], tuple[Any, ...]]] = {
     "largest_parameter_count": _key_largest_params,
     "largest_parameters": _key_largest_params,
@@ -2265,6 +2453,11 @@ _SORT_KEY_DISPATCH: dict[str, Callable[[ModelCandidateMetadata], tuple[Any, ...]
     "provider_preference": _key_largest_params,
     "provider": _key_largest_params,
     "preferred_provider": _key_largest_params,
+    "cheapest": _key_cheapest,
+    "lowest_cost": _key_cheapest,
+    "cost": _key_cheapest,
+    "budget": _key_cheapest,
+    "price": _key_cheapest,
 }
 
 
@@ -2295,6 +2488,8 @@ def filter_and_rank_candidates(
         if cand_prov:
             if excluded_provs and cand_prov in excluded_provs:
                 continue
+            if criteria.exclude_primary_provider and current_prov_norm and cand_prov == current_prov_norm:
+                continue
             if not criteria.allow_provider_switch and current_prov_norm and cand_prov != current_prov_norm:
                 continue
             if allowed_provs and cand_prov not in allowed_provs:
@@ -2308,6 +2503,12 @@ def filter_and_rank_candidates(
 
         if criteria.free_only and not cand.is_free:
             continue
+        if criteria.paid_only and cand.is_free:
+            continue
+        if criteria.max_cost > 0:
+            blended_cost = cand.blended_cost_per_m
+            if blended_cost is None or blended_cost > criteria.max_cost:
+                continue
         if criteria.require_tools and not cand.supports_tools:
             continue
         if criteria.flash_only and not cand.is_flash:
@@ -2379,12 +2580,47 @@ def _resolve_target_providers(
         excluded = set(criteria.exclude_providers)
         provs = [p for p in provs if p not in excluded]
 
+    if criteria.exclude_primary_provider and criteria.current_provider:
+        cur = normalize_provider_name(criteria.current_provider)
+        if cur:
+            provs = [p for p in provs if p != cur]
+
     if not criteria.allow_provider_switch and criteria.current_provider:
         cur = normalize_provider_name(criteria.current_provider)
         if cur:
             provs = [p for p in provs if p == cur]
 
     return provs
+
+
+def select_top_candidates(
+    ranked: list[ModelCandidateMetadata],
+    criteria: FallbackCriteria,
+    limit: int,
+) -> list[ModelCandidateMetadata]:
+    """Select top candidates, optionally capped to one highest-ranked model per provider."""
+    if not ranked or limit <= 0:
+        return []
+    distinct_providers = {
+        normalize_provider_name(c.provider) or c.provider.lower()
+        for c in ranked
+        if c.provider
+    }
+    if not criteria.one_per_provider or len(distinct_providers) <= 1:
+        return ranked[:limit]
+
+    selected: list[ModelCandidateMetadata] = []
+    seen_providers: set[str] = set()
+    for cand in ranked:
+        c_prov = normalize_provider_name(cand.provider) or cand.provider.lower()
+        if c_prov and c_prov in seen_providers:
+            continue
+        if c_prov:
+            seen_providers.add(c_prov)
+        selected.append(cand)
+        if len(selected) >= limit:
+            break
+    return selected
 
 
 def resolve_fallback_candidates(
@@ -2459,6 +2695,19 @@ def resolve_fallback_entry(
 
     ranked = filter_and_rank_candidates(candidates, criteria)
 
+    exclude_routes = entry.get("_exclude_routes")
+    if ranked and exclude_routes:
+        route_set = {
+            (normalize_provider_name(p) or str(p).lower(), str(m).strip().lower())
+            for p, m in exclude_routes
+        }
+        ranked = [
+            c
+            for c in ranked
+            if (normalize_provider_name(c.provider) or c.provider.lower(), c.id.lower())
+            not in route_set
+        ]
+
     if not ranked:
         logger.warning(
             "No models found matching criteria %s for provider(s) %s",
@@ -2475,8 +2724,9 @@ def resolve_fallback_entry(
     if entry_effort is None and criteria.reasoning_effort is not None:
         entry_effort = criteria.reasoning_effort
 
+    selected = select_top_candidates(ranked, criteria, limit)
     resolved: list[dict[str, Any]] = []
-    for rank, cand in enumerate(ranked[:limit]):
+    for rank, cand in enumerate(selected):
         cand_provider = normalize_provider_name(cand.provider) or target_providers[0]
         resolved_entry = {
             **entry,
@@ -2493,6 +2743,7 @@ def resolve_fallback_entry(
         resolved_entry.pop("providers", None)
         resolved_entry.pop("exclude_providers", None)
         resolved_entry.pop("exclude_models", None)
+        resolved_entry.pop("_exclude_routes", None)
         if entry_effort is not None:
             resolved_entry["reasoning_effort"] = entry_effort
         elif "reasoning_effort" in resolved_entry:
@@ -2512,6 +2763,7 @@ def resolve_fallback_entry(
 # Public convenience aliases
 parse_context_length = _parse_token_count_spec
 parse_param_size = _parse_param_size_spec
+parse_cost_spec = _parse_cost_spec
 extract_param_billions = extract_param_size_b
 fetch_provider_candidates = get_candidate_models
 fetch_all_candidates = get_candidate_models

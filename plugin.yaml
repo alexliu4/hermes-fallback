@@ -1,8 +1,8 @@
 name: model-fallback-heuristic
-version: 0.2.1
+version: 0.3.0
 manifest_version: 2
 api_version: 1
-description: "Multi-provider heuristic model fallback and automatic failover routing across all configured providers (parameter count, context window, release recency, flash tier, tool support, provider preference, and reasoning effort) — works seamlessly with or without an LLM call."
+description: "Multi-provider heuristic model fallback and automatic failover routing across all configured providers (parameter count, context window, cost/budget ceiling, cross-provider diversity, release recency, flash tier, tool support, provider preference, and reasoning effort) — works seamlessly with or without an LLM call."
 author: "Tom Kubik"
 license: MIT
 requires_hermes: ">=0.19"
@@ -37,7 +37,7 @@ config_schema:
   sort_by:
     type: str
     default: "largest_parameter_count"
-    description: "Primary heuristic ranking strategy (largest_parameter_count, greatest_context, latest, latest_flash, smallest, provider_preference)."
+    description: "Primary heuristic ranking strategy (largest_parameter_count, greatest_context, latest, latest_flash, smallest, provider_preference, cheapest)."
   provider:
     type: str
     default: "auto"
@@ -58,10 +58,26 @@ config_schema:
     type: bool
     default: false
     description: "Prefer candidates from the currently active provider before switching to other authenticated providers."
+  one_per_provider:
+    type: bool
+    default: true
+    description: "Pick at most one top-ranked fallback candidate per distinct provider when multiple providers are searched."
+  exclude_primary_provider:
+    type: bool
+    default: false
+    description: "Exclude the currently active primary provider from materialized fallback_providers for strict cross-provider quota failover."
   free_only:
     type: bool
     default: false
     description: "Restrict candidate selection to free ($0) models only."
+  paid_only:
+    type: bool
+    default: false
+    description: "Restrict candidate selection to paid models only."
+  max_cost:
+    type: float
+    default: 0.0
+    description: "Maximum blended USD cost per 1M tokens (0.0 = unlimited)."
   require_tools:
     type: bool
     default: true

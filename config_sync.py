@@ -25,6 +25,7 @@ try:
         MULTI_PROVIDER_TOKENS,
         FallbackCriteria,
         _get_hermes_home,
+        _parse_cost_spec,
         _parse_param_size_spec,
         _parse_token_count_spec,
         _read_secret_or_env,
@@ -42,6 +43,7 @@ except ImportError:
         MULTI_PROVIDER_TOKENS,
         FallbackCriteria,
         _get_hermes_home,
+        _parse_cost_spec,
         _parse_param_size_spec,
         _parse_token_count_spec,
         _read_secret_or_env,
@@ -67,7 +69,11 @@ DEFAULT_HEURISTIC_SETTINGS: dict[str, Any] = {
     "exclude_providers": [],
     "allow_provider_switch": True,
     "prefer_current_provider": False,
+    "one_per_provider": True,
+    "exclude_primary_provider": False,
     "free_only": False,
+    "paid_only": False,
+    "max_cost": 0.0,
     "require_tools": True,
     "flash_only": False,
     "min_context": 0,
@@ -267,6 +273,15 @@ def update_plugin_settings(
         "strategy": "sort_by",
         "model_provider": "provider",
         "free": "free_only",
+        "paid": "paid_only",
+        "exclude_free": "paid_only",
+        "max_price": "max_cost",
+        "max_cost_per_m": "max_cost",
+        "budget": "max_cost",
+        "unique_providers": "one_per_provider",
+        "diversify_providers": "one_per_provider",
+        "different_provider": "exclude_primary_provider",
+        "cross_provider_only": "exclude_primary_provider",
         "tools": "require_tools",
         "flash": "flash_only",
         "filter": "name_filter",
@@ -281,6 +296,8 @@ def update_plugin_settings(
         "reasoning": "reasoning_effort",
         "limit": "max_candidates",
     }
+
+    normalized_keys = {key_aliases.get(k, k) for k, v in updates.items() if v is not None}
 
     for raw_k, raw_v in updates.items():
         if raw_v is None:
@@ -305,7 +322,10 @@ def update_plugin_settings(
             "enabled",
             "allow_provider_switch",
             "prefer_current_provider",
+            "one_per_provider",
+            "exclude_primary_provider",
             "free_only",
+            "paid_only",
             "require_tools",
             "flash_only",
             "auto_sync_config",
@@ -324,8 +344,16 @@ def update_plugin_settings(
             )
         elif k in ("min_params", "max_params"):
             settings[k] = _parse_param_size_spec(raw_v)
+        elif k == "max_cost":
+            settings[k] = _parse_cost_spec(raw_v)
         else:
             settings[k] = raw_v
+
+    # Keep free_only and paid_only mutually exclusive when toggled cleanly
+    if "paid_only" in normalized_keys and settings.get("paid_only") and "free_only" not in normalized_keys:
+        settings["free_only"] = False
+    elif "free_only" in normalized_keys and settings.get("free_only") and "paid_only" not in normalized_keys:
+        settings["paid_only"] = False
 
     if "enabled" in settings:
         cfg["fallback_heuristics"] = bool(settings["enabled"])
@@ -373,8 +401,12 @@ def build_criteria_from_settings(
         "exclude_providers": settings.get("exclude_providers") or [],
         "allow_provider_switch": settings.get("allow_provider_switch", True),
         "prefer_current_provider": settings.get("prefer_current_provider", False),
+        "one_per_provider": settings.get("one_per_provider", True),
+        "exclude_primary_provider": settings.get("exclude_primary_provider", False),
         "current_provider": current_primary_provider or None,
         "free_only": settings.get("free_only", False),
+        "paid_only": settings.get("paid_only", False),
+        "max_cost": settings.get("max_cost", 0.0),
         "require_tools": settings.get("require_tools", True),
         "flash_only": settings.get("flash_only", False),
         "min_context": settings.get("min_context", 0),
@@ -401,6 +433,18 @@ def build_criteria_from_settings(
             spec_dict["exclude_providers"] = list(parsed_override.exclude_providers)
         if "free" in overrides.lower():
             spec_dict["free_only"] = parsed_override.free_only
+        if parsed_override.paid_only or "paid_only" in overrides.lower() or "exclude_free" in overrides.lower():
+            spec_dict["paid_only"] = parsed_override.paid_only
+            if parsed_override.paid_only:
+                spec_dict["free_only"] = False
+        if parsed_override.max_cost > 0 or any(
+            k in overrides.lower() for k in ("max_cost", "max_price", "budget=")
+        ):
+            spec_dict["max_cost"] = parsed_override.max_cost
+        if "one_per_provider" in overrides.lower() or "unique_providers" in overrides.lower():
+            spec_dict["one_per_provider"] = parsed_override.one_per_provider
+        if parsed_override.exclude_primary_provider or "exclude_primary_provider" in overrides.lower():
+            spec_dict["exclude_primary_provider"] = parsed_override.exclude_primary_provider
         if parsed_override.flash_only:
             spec_dict["flash_only"] = True
         if parsed_override.vendor:
@@ -421,6 +465,10 @@ def build_criteria_from_settings(
         for k, v in overrides.items():
             if v is not None:
                 spec_dict[k] = v
+        if overrides.get("paid_only") and "free_only" not in overrides and "free" not in overrides:
+            spec_dict["free_only"] = False
+        if overrides.get("free_only") and "paid_only" not in overrides and "exclude_free" not in overrides:
+            spec_dict["paid_only"] = False
 
     return parse_fallback_criteria(spec_dict)
 
@@ -753,6 +801,8 @@ def sync_fallback_chain_to_config(
         rule_copy["provider"] = crit_obj.provider
         if crit_obj.providers:
             rule_copy["providers"] = list(crit_obj.providers)
+        if primary_provider and primary_model:
+            rule_copy["_exclude_routes"] = [(primary_provider, primary_model.lower())]
 
         resolved_list = resolve_fallback_entry(rule_copy, config=cfg)
         for item in resolved_list:

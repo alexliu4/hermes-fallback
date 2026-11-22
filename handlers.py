@@ -29,6 +29,7 @@ try:
         normalize_provider_name,
         parse_provider_list,
         resolve_fallback_entry,
+        select_top_candidates,
     )
     from .onboarding import (
         check_free_model_providers,
@@ -58,6 +59,7 @@ except ImportError:
         normalize_provider_name,
         parse_provider_list,
         resolve_fallback_entry,
+        select_top_candidates,
     )
     from onboarding import (  # type: ignore
         check_free_model_providers,
@@ -72,6 +74,105 @@ logger = logging.getLogger(__name__)
 _SESSION_UNAVAILABLE_MODELS: set[str] = set()
 _SESSION_UNAVAILABLE_PROVIDERS: set[str] = set()
 _FIRST_LAUNCH_BANNER_SHOWN: bool = False
+
+
+# Substrings identifying account/provider-wide billing, quota, or auth exhaustion
+_PROVIDER_WIDE_ERROR_MARKERS: tuple[str, ...] = (
+    "insufficient_quota",
+    "insufficient quota",
+    "insufficient credits",
+    "insufficient_credits",
+    "insufficient balance",
+    "insufficient funds",
+    "credit balance",
+    "credits exhausted",
+    "credits have been exhausted",
+    "out of credits",
+    "out of funds",
+    "balance_depleted",
+    "billing hard limit",
+    "hard billing limit",
+    "exceeded your current quota",
+    "quota_exhausted",
+    "terminal_quota_exhausted",
+    "spending limit",
+    "spend limit",
+    "budget limit exceeded",
+    "key limit exceeded",
+    "member_spend_cap_exceeded",
+    "daily limit",
+    "daily quota",
+    "weekly limit",
+    "weekly usage limit",
+    "monthly limit",
+    "monthly quota",
+    "reached your session usage limit",
+    "account quota",
+    "invalid api key",
+    "invalid_api_key",
+    "unauthorized",
+    "authentication failed",
+    "account suspended",
+    "account is deactivated",
+    "account deactivated",
+)
+
+
+def _extract_error_text(
+    error: Any = None,
+    error_message: Any = None,
+    error_type: Any = None,
+) -> str:
+    """Flatten structured or string error payloads into lowercased diagnostic text."""
+    parts: list[str] = []
+    for item in (error_type, error_message):
+        if item:
+            parts.append(str(item))
+    if isinstance(error, dict):
+        for k in ("type", "code", "message", "detail"):
+            if error.get(k):
+                parts.append(str(error[k]))
+        nested = error.get("error")
+        if isinstance(nested, dict):
+            for k in ("type", "code", "message", "detail"):
+                if nested.get(k):
+                    parts.append(str(nested[k]))
+        elif nested:
+            parts.append(str(nested))
+        if not parts:
+            parts.append(str(error))
+    elif error is not None:
+        parts.append(str(error))
+    return " ".join(parts).lower()
+
+
+def _is_provider_wide_failure(
+    *,
+    reason: str = "",
+    status_code: Any = None,
+    error_text: str = "",
+) -> bool:
+    """Return True when an error reflects provider-wide quota, billing, or auth exhaustion."""
+    reason_norm = str(reason or "").strip().lower()
+    if reason_norm in (
+        "auth",
+        "auth_permanent",
+        "billing",
+        "quota",
+        "quota_exceeded",
+        "insufficient_quota",
+    ):
+        return True
+    try:
+        code_int = int(status_code) if status_code is not None and status_code != "" else None
+    except (ValueError, TypeError):
+        code_int = None
+    if code_int in (401, 402, 403):
+        return True
+    if error_text:
+        err_lower = error_text.lower()
+        return any(tok in err_lower for tok in _PROVIDER_WIDE_ERROR_MARKERS)
+    return False
 
 
 def reset_session_unavailability() -> None:
@@ -114,11 +215,15 @@ def handle_resolve(args: dict[str, Any], **kwargs: Any) -> str:
             "exclude_models",
             "allow_provider_switch",
             "prefer_current_provider",
+            "one_per_provider",
+            "exclude_primary_provider",
             "min_context",
             "max_context",
             "min_params",
             "max_params",
             "free_only",
+            "paid_only",
+            "max_cost",
             "require_tools",
             "flash_only",
             "vendor",
@@ -163,6 +268,7 @@ def handle_resolve(args: dict[str, Any], **kwargs: Any) -> str:
             providers=target_providers if len(target_providers) > 1 else None,
         )
         ranked = filter_and_rank_candidates(candidates, criteria)
+        selected = select_top_candidates(ranked, criteria, limit)
         resolved_entries = resolve_fallback_entry(entry, max_candidates=limit, config=cfg)
 
         candidate_summaries = [
@@ -174,13 +280,16 @@ def handle_resolve(args: dict[str, Any], **kwargs: Any) -> str:
                 "param_size_b": c.param_size_b,
                 "context_window": c.context_window,
                 "is_free": c.is_free,
+                "input_cost_per_m": c.input_cost_per_m,
+                "output_cost_per_m": c.output_cost_per_m,
+                "blended_cost_per_m": c.blended_cost_per_m,
                 "supports_tools": c.supports_tools,
                 "is_flash": c.is_flash,
                 "vendor": c.vendor,
                 "release_date": c.release_date,
                 "source": c.source,
             }
-            for idx, c in enumerate(ranked[:limit])
+            for idx, c in enumerate(selected)
         ]
 
         return json.dumps(
@@ -223,11 +332,15 @@ def handle_switch(args: dict[str, Any], **kwargs: Any) -> str:
             "providers",
             "allow_provider_switch",
             "prefer_current_provider",
+            "one_per_provider",
+            "exclude_primary_provider",
             "min_context",
             "max_context",
             "min_params",
             "max_params",
             "free_only",
+            "paid_only",
+            "max_cost",
             "require_tools",
             "flash_only",
             "vendor",
@@ -298,8 +411,12 @@ def handle_configure(args: dict[str, Any], **kwargs: Any) -> str:
                 "exclude_providers",
                 "allow_provider_switch",
                 "prefer_current_provider",
+                "one_per_provider",
+                "exclude_primary_provider",
                 "sort_by",
                 "free_only",
+                "paid_only",
+                "max_cost",
                 "require_tools",
                 "flash_only",
                 "min_context",
@@ -365,7 +482,11 @@ def handle_configure(args: dict[str, Any], **kwargs: Any) -> str:
                 "exclude_providers",
                 "allow_provider_switch",
                 "prefer_current_provider",
+                "one_per_provider",
+                "exclude_primary_provider",
                 "free_only",
+                "paid_only",
+                "max_cost",
                 "require_tools",
                 "flash_only",
                 "min_context",
@@ -500,10 +621,14 @@ def api_request_error_hook(**kwargs: Any) -> None:
         if not failed_model:
             failed_model = str(kwargs.get("model") or model_cfg.get("default") or "").strip()
 
-        provider_wide_failure = reason in ("auth", "auth_permanent", "billing") or status_code in (
-            401,
-            402,
-            403,
+        provider_wide_failure = _is_provider_wide_failure(
+            reason=reason,
+            status_code=status_code,
+            error_text=_extract_error_text(
+                error=kwargs.get("error"),
+                error_message=kwargs.get("error_message"),
+                error_type=kwargs.get("error_type"),
+            ),
         )
         record_unavailable_route(
             provider=active_provider,
@@ -624,10 +749,10 @@ def llm_execution_middleware(
                 or ""
             ).strip()
             status_code = getattr(exc, "status_code", None)
-            err_text = str(exc).lower()
-            provider_wide = status_code in (401, 402, 403) or any(
-                tok in err_text
-                for tok in ("invalid api key", "insufficient_quota", "credit balance", "unauthorized")
+            err_text = _extract_error_text(error=exc)
+            provider_wide = _is_provider_wide_failure(
+                status_code=status_code,
+                error_text=err_text,
             )
             record_unavailable_route(
                 provider=provider, model=model, provider_wide=provider_wide
@@ -665,8 +790,21 @@ def _parse_key_value_tokens(tokens: list[str]) -> tuple[dict[str, Any], list[str
         "allow_provider_switch",
         "switch_provider",
         "prefer_current_provider",
+        "one_per_provider",
+        "unique_providers",
+        "diversify_providers",
+        "exclude_primary_provider",
+        "different_provider",
+        "cross_provider_only",
         "free",
         "free_only",
+        "paid",
+        "paid_only",
+        "exclude_free",
+        "max_cost",
+        "max_price",
+        "max_cost_per_m",
+        "budget",
         "tools",
         "require_tools",
         "flash",
@@ -723,14 +861,15 @@ def handle_slash_command(raw_args: str = "") -> str:
             "  /fallback on | off                     Enable or disable heuristic fallback routing\n"
             "  /fallback resolve [criteria...]        Preview top matching models across providers\n"
             "  /fallback switch [criteria...]         Switch active model/provider using heuristics\n"
-            "  /fallback set <key=value ...>          Update heuristic settings (provider, sort_by, min_context, min_params, etc.)\n"
+            "  /fallback set <key=value ...>          Update heuristic settings (provider, sort_by, paid_only, max_cost, one_per_provider, exclude_primary_provider, etc.)\n"
             "  /fallback providers                    List authenticated ('existing') providers and model counts\n"
             "  /fallback sync                         Re-materialize fallback_providers in config.yaml\n"
             "  /fallback clear                        Clear heuristic rules and materialized fallbacks\n"
             "\nExamples:\n"
             "  /fallback setup openrouter,gemini,nvidia\n"
             "  /fallback set provider=existing sort_by=largest_parameter_count min_context=128k\n"
-            "  /fallback resolve provider=anthropic,openrouter,gemini sort_by=greatest_context\n"
+            "  /fallback set paid_only=true exclude_primary_provider=true one_per_provider=true sort_by=cheapest max_cost=5\n"
+            "  /fallback resolve provider=anthropic,openai,gemini sort_by=cheapest\n"
             "  /fallback switch provider=existing sort_by=latest_flash"
         )
 
@@ -824,8 +963,11 @@ def handle_slash_command(raw_args: str = "") -> str:
             f"✓ Updated heuristic settings: sort_by={settings['sort_by']}, "
             f"provider={settings['provider']}, providers={settings['providers']}, "
             f"allow_provider_switch={settings['allow_provider_switch']}, "
+            f"one_per_provider={settings.get('one_per_provider', True)}, "
+            f"exclude_primary_provider={settings.get('exclude_primary_provider', False)}, "
             f"min_context={settings['min_context']}, min_params={settings['min_params']}, "
-            f"free_only={settings['free_only']}\n"
+            f"free_only={settings['free_only']}, paid_only={settings.get('paid_only', False)}, "
+            f"max_cost={settings.get('max_cost', 0.0)}\n"
             f"  Materialized {len(chain)} fallback route(s) in config.yaml."
         )
 
@@ -844,7 +986,12 @@ def handle_slash_command(raw_args: str = "") -> str:
         for c in cands:
             params_str = f"{c['param_size_b']:g}B" if c.get("param_size_b") else "?B"
             ctx_str = f"{c['context_window']:,}" if c.get("context_window") else "?"
-            tier = "free" if c.get("is_free") else "paid"
+            if c.get("is_free"):
+                tier = "free"
+            elif c.get("blended_cost_per_m") is not None:
+                tier = f"paid ~${c['blended_cost_per_m']:g}/M"
+            else:
+                tier = "paid"
             lines.append(
                 f"  #{c['rank']}  {c['provider']}/{c['model']}  ({params_str}, ctx={ctx_str}, {tier})"
             )
@@ -892,7 +1039,9 @@ def handle_slash_command(raw_args: str = "") -> str:
         f"  Existing Providers:  {', '.join(existing) if existing else '(none detected)'}",
         f"  Heuristic Settings:  sort_by={settings.get('sort_by')}, provider={settings.get('provider')}, "
         f"providers={settings.get('providers') or 'auto'}, switch_provider={settings.get('allow_provider_switch')}, "
-        f"free_only={settings.get('free_only')}, min_ctx={settings.get('min_context')}, min_params={settings.get('min_params')}",
+        f"one_per_provider={settings.get('one_per_provider', True)}, exclude_primary_provider={settings.get('exclude_primary_provider', False)}, "
+        f"free_only={settings.get('free_only')}, paid_only={settings.get('paid_only', False)}, "
+        f"max_cost={settings.get('max_cost', 0.0)}, min_ctx={settings.get('min_context')}, min_params={settings.get('min_params')}",
         f"  Materialized Chain ({len(chain)}):",
     ]
     if chain:

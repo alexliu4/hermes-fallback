@@ -32,6 +32,7 @@ FALLBACK_HEURISTIC_RESOLVE_SCHEMA: dict[str, Any] = {
                     "latest_flash",
                     "smallest",
                     "provider_preference",
+                    "cheapest",
                 ],
                 "description": "Primary ranking strategy.",
             },
@@ -66,6 +67,14 @@ FALLBACK_HEURISTIC_RESOLVE_SCHEMA: dict[str, Any] = {
                 "type": "boolean",
                 "description": "Whether to prioritize candidates from the current provider first.",
             },
+            "one_per_provider": {
+                "type": "boolean",
+                "description": "If true, pick at most one top-ranked candidate per distinct provider when multiple providers are searched.",
+            },
+            "exclude_primary_provider": {
+                "type": "boolean",
+                "description": "If true, exclude the active primary provider so every fallback goes to a different provider.",
+            },
             "min_context": {
                 "type": "integer",
                 "description": "Minimum context window in tokens (e.g. 64000, 128000, 200000).",
@@ -85,6 +94,14 @@ FALLBACK_HEURISTIC_RESOLVE_SCHEMA: dict[str, Any] = {
             "free_only": {
                 "type": "boolean",
                 "description": "If true, restrict to free ($0) models only.",
+            },
+            "paid_only": {
+                "type": "boolean",
+                "description": "If true, restrict to paid models only (exclude free/$0 models).",
+            },
+            "max_cost": {
+                "type": "number",
+                "description": "Maximum blended USD cost per 1M tokens (0 = unlimited).",
             },
             "require_tools": {
                 "type": "boolean",
@@ -138,6 +155,7 @@ FALLBACK_HEURISTIC_SWITCH_SCHEMA: dict[str, Any] = {
                     "latest_flash",
                     "smallest",
                     "provider_preference",
+                    "cheapest",
                 ],
                 "description": "Primary ranking strategy.",
             },
@@ -172,6 +190,14 @@ FALLBACK_HEURISTIC_SWITCH_SCHEMA: dict[str, Any] = {
                 "type": "boolean",
                 "description": "If true, prefer candidates on the current provider before switching providers.",
             },
+            "one_per_provider": {
+                "type": "boolean",
+                "description": "If true, cap fallback selection to at most one model per distinct provider.",
+            },
+            "exclude_primary_provider": {
+                "type": "boolean",
+                "description": "If true, exclude the active primary provider and switch to a different provider.",
+            },
             "min_context": {
                 "type": "integer",
                 "description": "Minimum context window in tokens.",
@@ -183,6 +209,14 @@ FALLBACK_HEURISTIC_SWITCH_SCHEMA: dict[str, Any] = {
             "free_only": {
                 "type": "boolean",
                 "description": "If true, only switch to free ($0) models.",
+            },
+            "paid_only": {
+                "type": "boolean",
+                "description": "If true, restrict switching to paid models only.",
+            },
+            "max_cost": {
+                "type": "number",
+                "description": "Maximum blended USD cost per 1M tokens (0 = unlimited).",
             },
             "vendor": {
                 "type": "string",
@@ -228,6 +262,7 @@ FALLBACK_HEURISTIC_CONFIGURE_SCHEMA: dict[str, Any] = {
                     "latest_flash",
                     "smallest",
                     "provider_preference",
+                    "cheapest",
                 ],
                 "description": "Default heuristic ranking strategy.",
             },
@@ -253,9 +288,25 @@ FALLBACK_HEURISTIC_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "type": "boolean",
                 "description": "Prefer the active primary provider before switching to other providers.",
             },
+            "one_per_provider": {
+                "type": "boolean",
+                "description": "Keep at most one top-ranked fallback per distinct provider when multiple providers are configured (default true).",
+            },
+            "exclude_primary_provider": {
+                "type": "boolean",
+                "description": "Exclude the active primary provider from materialized fallback_providers so failover always targets another provider.",
+            },
             "free_only": {
                 "type": "boolean",
                 "description": "Restrict heuristic selection to free models only.",
+            },
+            "paid_only": {
+                "type": "boolean",
+                "description": "Restrict heuristic selection to paid models only.",
+            },
+            "max_cost": {
+                "type": "number",
+                "description": "Maximum blended USD cost per 1M tokens (0 = unlimited).",
             },
             "require_tools": {
                 "type": "boolean",

@@ -66,6 +66,7 @@ from heuristics import (  # noqa: E402
     ModelCandidateMetadata,
     _CANDIDATE_CACHE,
     _gather_openrouter_candidates,
+    _key_cheapest,
     _key_greatest_context,
     _key_largest_params,
     _key_latest,
@@ -84,10 +85,12 @@ from heuristics import (  # noqa: E402
     is_free_model_slug,
     is_provider_available,
     normalize_provider_name,
+    parse_cost_spec,
     parse_fallback_criteria,
     parse_provider_list,
     resolve_fallback_candidates,
     resolve_fallback_entry,
+    select_top_candidates,
 )
 from reasoning import (  # noqa: E402
     parse_reasoning_effort,
@@ -559,7 +562,8 @@ class TestZeroLLMCallSettingsSyncAndSwitch(unittest.TestCase):
                 "resolve provider=anthropic,gemini sort_by=greatest_context"
             )
             self.assertIn("Matched", out_resolve)
-            self.assertIn("gemini/gemini-2.5-pro", out_resolve)
+            self.assertIn("gemini/", out_resolve)
+            self.assertIn("anthropic/", out_resolve)
 
             out_switch = handle_slash_command("switch provider=gemini sort_by=greatest_context")
             self.assertIn("Switched active model to gemini/", out_switch)
@@ -974,6 +978,478 @@ class TestFirstLaunchOnboardingAndFreeProviderCheck(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(saved_calls, [("OPENROUTER_API_KEY", "sk-or-test-key")])
             self.assertNotIn("OPENROUTER_API_KEY", os.environ)
+
+
+class TestPaidModelCrossProviderAndCostHeuristics(unittest.TestCase):
+    def setUp(self):
+        clear_candidate_cache()
+        reset_session_unavailability()
+
+    def tearDown(self):
+        clear_candidate_cache()
+        reset_session_unavailability()
+
+    def test_one_per_provider_diversifies_multi_provider_and_preserves_single_provider(self):
+        cands = [
+            ModelCandidateMetadata(
+                id="gpt-5.4-pro",
+                provider="openai",
+                param_size_b=250.0,
+                context_window=1048576,
+                supports_tools=True,
+                input_cost_per_m=15.0,
+                output_cost_per_m=60.0,
+            ),
+            ModelCandidateMetadata(
+                id="gpt-5.4",
+                provider="openai",
+                param_size_b=200.0,
+                context_window=1048576,
+                supports_tools=True,
+                input_cost_per_m=2.5,
+                output_cost_per_m=15.0,
+            ),
+            ModelCandidateMetadata(
+                id="gpt-5.3-codex",
+                provider="openai",
+                param_size_b=180.0,
+                context_window=400000,
+                supports_tools=True,
+                input_cost_per_m=2.0,
+                output_cost_per_m=10.0,
+            ),
+            ModelCandidateMetadata(
+                id="claude-opus-4-6",
+                provider="anthropic",
+                param_size_b=150.0,
+                context_window=1000000,
+                supports_tools=True,
+                input_cost_per_m=5.0,
+                output_cost_per_m=25.0,
+            ),
+            ModelCandidateMetadata(
+                id="gemini-3.1-pro-preview",
+                provider="gemini",
+                param_size_b=140.0,
+                context_window=2097152,
+                supports_tools=True,
+                input_cost_per_m=2.0,
+                output_cost_per_m=12.0,
+            ),
+        ]
+
+        # Multi-provider with one_per_provider=True picks top 1 per provider instead of 3 OpenAI models
+        with patch("heuristics.get_candidate_models", return_value=cands):
+            diverse = resolve_fallback_entry(
+                {
+                    "provider": "existing",
+                    "providers": ["openai", "anthropic", "gemini"],
+                    "criteria": {
+                        "sort_by": "largest_parameter_count",
+                        "free_only": False,
+                        "one_per_provider": True,
+                        "max_candidates": 3,
+                    },
+                }
+            )
+        self.assertEqual([e["provider"] for e in diverse], ["openai", "anthropic", "gemini"])
+        self.assertEqual(
+            [e["model"] for e in diverse],
+            ["gpt-5.4-pro", "claude-opus-4-6", "gemini-3.1-pro-preview"],
+        )
+
+        # Single-provider pool still yields up to max_candidates models even if one_per_provider=True
+        openai_only = [c for c in cands if c.provider == "openai"]
+        with patch("heuristics.get_candidate_models", return_value=openai_only):
+            single = resolve_fallback_entry(
+                {
+                    "provider": "openai",
+                    "criteria": {
+                        "sort_by": "largest_parameter_count",
+                        "free_only": False,
+                        "one_per_provider": True,
+                        "max_candidates": 3,
+                    },
+                }
+            )
+        self.assertEqual(len(single), 3)
+        self.assertEqual([e["model"] for e in single], ["gpt-5.4-pro", "gpt-5.4", "gpt-5.3-codex"])
+
+    def test_exclude_primary_provider_and_route_safe_sync(self):
+        cfg = {
+            "model": {"provider": "openai", "default": "gpt-5.4"},
+            "fallback_heuristics": True,
+        }
+        # 1. With exclude_primary_provider=False and one_per_provider=True:
+        #    active route openai/gpt-5.4 is excluded, next openai model stays eligible,
+        #    openrouter's "openai/gpt-5.4" stays eligible, and providers are diverse.
+        pool = [
+            ModelCandidateMetadata(
+                id="gpt-5.4",
+                provider="openai",
+                param_size_b=200.0,
+                context_window=1048576,
+                supports_tools=True,
+                input_cost_per_m=2.5,
+                output_cost_per_m=15.0,
+            ),
+            ModelCandidateMetadata(
+                id="gpt-5.3-codex",
+                provider="openai",
+                param_size_b=180.0,
+                context_window=400000,
+                supports_tools=True,
+                input_cost_per_m=2.0,
+                output_cost_per_m=10.0,
+            ),
+            ModelCandidateMetadata(
+                id="openai/gpt-5.4",
+                provider="openrouter",
+                param_size_b=200.0,
+                context_window=1048576,
+                supports_tools=True,
+                input_cost_per_m=2.5,
+                output_cost_per_m=15.0,
+            ),
+            ModelCandidateMetadata(
+                id="claude-opus-4-6",
+                provider="anthropic",
+                param_size_b=150.0,
+                context_window=1000000,
+                supports_tools=True,
+                input_cost_per_m=5.0,
+                output_cost_per_m=25.0,
+            ),
+        ]
+        with patch("config_sync.save_hermes_config"), patch(
+            "config_sync.discover_existing_providers",
+            return_value=["openai", "openrouter", "anthropic"],
+        ), patch(
+            "heuristics.discover_existing_providers",
+            return_value=["openai", "openrouter", "anthropic"],
+        ), patch("heuristics.get_candidate_models", return_value=pool):
+            chain = sync_fallback_chain_to_config(cfg, save=False)
+
+        self.assertEqual(len(chain), 3)
+        self.assertFalse(
+            any(e["provider"] == "openai" and e["model"] == "gpt-5.4" for e in chain)
+        )
+        self.assertTrue(
+            any(e["provider"] == "openrouter" and e["model"] == "openai/gpt-5.4" for e in chain)
+        )
+        self.assertEqual(len({e["provider"] for e in chain}), 3)
+
+        # 2. With exclude_primary_provider=True, active primary provider is excluded altogether
+        with patch("config_sync.save_hermes_config"), patch(
+            "config_sync.discover_existing_providers",
+            return_value=["openai", "openrouter", "anthropic"],
+        ), patch(
+            "heuristics.discover_existing_providers",
+            return_value=["openai", "openrouter", "anthropic"],
+        ), patch("heuristics.get_candidate_models", return_value=pool):
+            update_plugin_settings(
+                {"exclude_primary_provider": True, "one_per_provider": True},
+                config=cfg,
+                save=False,
+            )
+        chain_excl = cfg.get("fallback_providers") or []
+        self.assertTrue(all(e["provider"] != "openai" for e in chain_excl))
+        self.assertEqual({e["provider"] for e in chain_excl}, {"openrouter", "anthropic"})
+
+        # 3. F1 hard filter: if only primary provider exists and exclude_primary_provider=True, return []
+        with patch(
+            "heuristics.discover_existing_providers",
+            return_value=["openai"],
+        ), patch("heuristics.get_candidate_models", return_value=pool[:2]):
+            empty_res = resolve_fallback_entry(
+                {
+                    "provider": "existing",
+                    "criteria": {
+                        "current_provider": "openai",
+                        "exclude_primary_provider": True,
+                        "free_only": False,
+                    },
+                }
+            )
+        self.assertEqual(empty_res, [])
+
+    def test_cost_filtering_cheapest_sort_and_shorthand(self):
+        self.assertEqual(parse_cost_spec("$5"), 5.0)
+        self.assertEqual(parse_cost_spec("2.50/m"), 2.5)
+        self.assertEqual(parse_cost_spec("1.25 / 1M"), 1.25)
+        self.assertEqual(parse_cost_spec("invalid"), 0.0)
+
+        cands = [
+            ModelCandidateMetadata(
+                id="free-model:free",
+                provider="openrouter",
+                is_free=True,
+                input_cost_per_m=0.0,
+                output_cost_per_m=0.0,
+                param_size_b=120.0,
+                context_window=131072,
+                supports_tools=True,
+            ),
+            ModelCandidateMetadata(
+                id="gemini-2.5-flash",
+                provider="gemini",
+                is_free=False,
+                input_cost_per_m=0.30,
+                output_cost_per_m=2.50,  # blended: (0.9 + 2.5)/4 = 0.85
+                param_size_b=20.0,
+                context_window=1048576,
+                supports_tools=True,
+            ),
+            ModelCandidateMetadata(
+                id="claude-sonnet-4-6",
+                provider="anthropic",
+                is_free=False,
+                input_cost_per_m=3.0,
+                output_cost_per_m=15.0,  # blended: 6.0
+                param_size_b=70.0,
+                context_window=1000000,
+                supports_tools=True,
+            ),
+            ModelCandidateMetadata(
+                id="gpt-5.4-pro",
+                provider="openai",
+                is_free=False,
+                input_cost_per_m=15.0,
+                output_cost_per_m=60.0,  # blended: 26.25
+                param_size_b=250.0,
+                context_window=1048576,
+                supports_tools=True,
+            ),
+            ModelCandidateMetadata(
+                id="unknown-cost-model",
+                provider="deepseek",
+                is_free=False,
+                param_size_b=671.0,
+                context_window=128000,
+                supports_tools=True,
+            ),
+        ]
+
+        # 1. cheapest + paid_only excludes free-model:free and puts gemini-2.5-flash first, unknown last
+        crit_cheap = parse_fallback_criteria(
+            "provider:openrouter,gemini,anthropic,openai,deepseek cheapest paid_only max_cost:10"
+        )
+        self.assertEqual(crit_cheap.sort_by, "cheapest")
+        self.assertTrue(crit_cheap.paid_only)
+        self.assertFalse(crit_cheap.free_only)
+        self.assertEqual(crit_cheap.max_cost, 10.0)
+        ranked = filter_and_rank_candidates(cands, crit_cheap)
+        self.assertEqual(
+            [c.id for c in ranked],
+            ["gemini-2.5-flash", "claude-sonnet-4-6"],
+        )
+
+        # 2. Without max_cost, cheapest still puts known costs before unknown cost
+        crit_no_cap = FallbackCriteria(
+            sort_by="cheapest",
+            providers=("openrouter", "gemini", "anthropic", "openai", "deepseek"),
+            free_only=False,
+            paid_only=False,
+        )
+        ranked_all = filter_and_rank_candidates(cands, crit_no_cap)
+        self.assertEqual(ranked_all[0].id, "free-model:free")
+        self.assertEqual(ranked_all[1].id, "gemini-2.5-flash")
+        self.assertEqual(ranked_all[-1].id, "unknown-cost-model")
+
+        # 3. update_plugin_settings mutual exclusion between paid_only and free_only
+        cfg = {}
+        s1 = update_plugin_settings({"free_only": True}, config=cfg, save=False, sync_chain=False)
+        self.assertTrue(s1["free_only"])
+        self.assertFalse(s1["paid_only"])
+        s2 = update_plugin_settings({"paid_only": True}, config=cfg, save=False, sync_chain=False)
+        self.assertTrue(s2["paid_only"])
+        self.assertFalse(s2["free_only"])
+
+    def test_pricing_enrichment_from_openrouter_models_dev_and_free_slugs(self):
+        # 1. OpenRouter API payload converts $/token to $/1M
+        paid_or = enrich_model_metadata(
+            "anthropic/claude-sonnet-4.6",
+            provider="openrouter",
+            raw_item={
+                "id": "anthropic/claude-sonnet-4.6",
+                "context_length": 1000000,
+                "supported_parameters": ["tools"],
+                "pricing": {"prompt": "0.000003", "completion": "0.000015"},
+            },
+        )
+        self.assertFalse(paid_or.is_free)
+        self.assertEqual(paid_or.input_cost_per_m, 3.0)
+        self.assertEqual(paid_or.output_cost_per_m, 15.0)
+        self.assertEqual(paid_or.blended_cost_per_m, 6.0)
+
+        # 2. Negative sentinel pricing (e.g. openrouter/auto "-1") stays unknown (None) and non-free
+        sentinel_or = enrich_model_metadata(
+            "openrouter/auto",
+            provider="openrouter",
+            raw_item={
+                "id": "openrouter/auto",
+                "pricing": {"prompt": "-1", "completion": "-1"},
+            },
+        )
+        self.assertFalse(sentinel_or.is_free)
+        self.assertIsNone(sentinel_or.blended_cost_per_m)
+
+        # 3. :free suffix never inherits paid pricing from _KNOWN_MODEL_SPECS
+        free_alias = enrich_model_metadata("gemini-2.5-flash:free", provider="openrouter")
+        self.assertTrue(free_alias.is_free)
+        self.assertEqual(free_alias.input_cost_per_m, 0.0)
+        self.assertEqual(free_alias.output_cost_per_m, 0.0)
+        self.assertEqual(free_alias.blended_cost_per_m, 0.0)
+
+        # 4. models_dev.json cost.input / cost.output enrichment
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = Path(tmpdir) / "cache"
+            cache_dir.mkdir(parents=True)
+            (cache_dir / "models_dev.json").write_text(
+                json.dumps(
+                    {
+                        "custompay": {
+                            "models": {
+                                "my-paid-model": {
+                                    "name": "My Paid Model",
+                                    "tool_call": True,
+                                    "limit": {"context": 256000},
+                                    "cost": {"input": 1.25, "output": 10.0},
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"HERMES_HOME": tmpdir}):
+                m = enrich_model_metadata("my-paid-model", provider="custompay")
+        self.assertFalse(m.is_free)
+        self.assertEqual(m.input_cost_per_m, 1.25)
+        self.assertEqual(m.output_cost_per_m, 10.0)
+        self.assertEqual(m.context_window, 256000)
+        self.assertTrue(m.supports_tools)
+
+    def test_429_quota_exhaustion_excludes_provider_while_transient_429_excludes_model_only(self):
+        cfg = {
+            "model": {"provider": "openai", "default": "gpt-5.4"},
+            "fallback_heuristics": True,
+        }
+        with patch("handlers.load_hermes_config", return_value=cfg), patch(
+            "config_sync.load_hermes_config", return_value=cfg
+        ), patch("config_sync.save_hermes_config"), patch(
+            "heuristics.discover_existing_providers",
+            return_value=["openai", "anthropic", "gemini"],
+        ), patch(
+            "config_sync.discover_existing_providers",
+            return_value=["openai", "anthropic", "gemini"],
+        ), patch("config_sync.is_provider_available", return_value=True):
+            # 1. Transient RPM 429 on openai/gpt-5.4 should NOT ban all of openai
+            api_request_error_hook(
+                provider="openai",
+                model="gpt-5.4",
+                reason="rate_limit",
+                status_code=429,
+                error={
+                    "type": "rate_limit_exceeded",
+                    "message": "Rate limit reached for requests per min (RPM).",
+                },
+            )
+            chain_transient = cfg.get("fallback_providers") or []
+            self.assertTrue(any(e["provider"] == "openai" for e in chain_transient))
+            self.assertFalse(
+                any(e["provider"] == "openai" and e["model"] == "gpt-5.4" for e in chain_transient)
+            )
+
+            # 2. HTTP 429 insufficient_quota / TERMINAL_QUOTA_EXHAUSTED MUST ban the entire provider
+            api_request_error_hook(
+                provider="openai",
+                model="gpt-5.4-pro",
+                reason="rate_limit",
+                status_code=429,
+                error={
+                    "type": "insufficient_quota",
+                    "message": "You exceeded your current quota, please check your plan and billing details.",
+                },
+            )
+            chain_quota = cfg.get("fallback_providers") or []
+            self.assertTrue(len(chain_quota) > 0)
+            self.assertTrue(all(e["provider"] != "openai" for e in chain_quota))
+            self.assertEqual({e["provider"] for e in chain_quota}, {"anthropic", "gemini"})
+
+            # 3. Also test llm_execution_middleware catching a 429 quota RuntimeError on anthropic
+            def _quota_boom(_payload):
+                err = RuntimeError("HTTP 429: Your credit balance is too low / TERMINAL_QUOTA_EXHAUSTED")
+                err.status_code = 429
+                raise err
+
+            with self.assertRaises(RuntimeError):
+                llm_execution_middleware(
+                    request={"model": "claude-opus-4-6"},
+                    next_call=_quota_boom,
+                    provider="anthropic",
+                    model="claude-opus-4-6",
+                    middleware_schema_version="hermes.middleware.v1",
+                )
+            chain_after_ant = cfg.get("fallback_providers") or []
+            self.assertTrue(len(chain_after_ant) > 0)
+            self.assertTrue(all(e["provider"] == "gemini" for e in chain_after_ant))
+
+    def test_cli_and_slash_paid_failover_controls(self):
+        cfg = {
+            "model": {"provider": "openai", "default": "gpt-5.4"},
+        }
+        parser = argparse.ArgumentParser(prog="hermes fallback-heuristic")
+        setup_cli_parser(parser)
+
+        with patch("cli.load_hermes_config", return_value=cfg), patch(
+            "config_sync.load_hermes_config", return_value=cfg
+        ), patch("handlers.load_hermes_config", return_value=cfg), patch(
+            "cli.save_hermes_config"
+        ), patch("config_sync.save_hermes_config"), patch(
+            "heuristics.discover_existing_providers",
+            return_value=["openai", "anthropic", "gemini"],
+        ), patch(
+            "config_sync.discover_existing_providers",
+            return_value=["openai", "anthropic", "gemini"],
+        ), patch(
+            "handlers.discover_existing_providers",
+            return_value=["openai", "anthropic", "gemini"],
+        ):
+            args_res = parser.parse_args(
+                [
+                    "resolve",
+                    "--providers",
+                    "openai,anthropic,gemini",
+                    "--paid-only",
+                    "--max-cost",
+                    "5",
+                    "--sort-by",
+                    "cheapest",
+                    "--exclude-primary-provider",
+                    "--one-per-provider",
+                    "--json",
+                ]
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                cmd_fallback(args_res)
+            payload = json.loads(buf.getvalue())
+            self.assertGreater(payload["count"], 0)
+            cands = payload["candidates"]
+            self.assertTrue(all(c["provider"] != "openai" for c in cands))
+            self.assertEqual(len({c["provider"] for c in cands}), len(cands))
+            self.assertEqual(cands[0]["provider"], "gemini")
+
+            out_set = handle_slash_command(
+                "set paid_only=true max_cost=5 one_per_provider=true exclude_primary_provider=true sort_by=cheapest"
+            )
+            self.assertIn("paid_only=True", out_set)
+            self.assertIn("max_cost=5.0", out_set)
+            self.assertIn("exclude_primary_provider=True", out_set)
+
+            out_res = handle_slash_command("resolve")
+            self.assertIn("~$", out_res)
 
 
 if __name__ == "__main__":

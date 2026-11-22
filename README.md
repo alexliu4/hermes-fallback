@@ -57,8 +57,8 @@ flowchart LR
 ```
 
 1. **Pre-Flight Check (`on_session_start` & `pre_llm_call`)**: Before your agent makes its first LLM call, the plugin resolves the top-ranked candidates from your authenticated providers and writes `fallback_providers` in `~/.hermes/config.yaml` (via `hermes_cli.config.save_config`).
-2. **Mid-Session Error Recovery (`api_request_error`, `llm_request` & `llm_execution`)**: If a model returns `429 Too Many Requests`, `502/503` provider overload, `404` retired model, or `401/402/403` quota/auth errors, the plugin records the unavailable route for the session, excludes it, and dynamically rewrites `fallback_providers` in `config.yaml` from your remaining providers while `llm_request` middleware routes per-request model parameters.
-3. **Cross-Provider Switching**: Unlike single-provider fallbacks, `provider` is a first-class heuristic parameter — seamlessly populating fallback routes across e.g. `openrouter` → `gemini` → `nvidia` → `nous` → `ollama` when a provider is rate-limited.
+2. **Mid-Session Error Recovery (`api_request_error`, `llm_request` & `llm_execution`)**: If a model returns `429 Too Many Requests`, `502/503` provider overload, `404` retired model, or provider-wide quota/credit/auth exhaustion (`401/402/403` or `429 insufficient_quota` / `credit balance` / `billing hard limit` / `TERMINAL_QUOTA_EXHAUSTED`), the plugin records the failed route (or entire exhausted provider) for the session, excludes it, and dynamically rewrites `fallback_providers` in `config.yaml` from your remaining providers while `llm_request` middleware routes per-request model parameters.
+3. **Cross-Provider Switching**: Unlike single-provider fallbacks, `provider` is a first-class heuristic parameter with `one_per_provider: true` by default — seamlessly diversifying fallback slots across distinct providers (e.g. `openai` → `anthropic` → `gemini` → `openrouter`) when a provider hits rate limits or runs out of quota.
 
 > [!NOTE]
 > **What `config.yaml` Keys Are Written by Hooks:**
@@ -120,6 +120,30 @@ hermes fallback-heuristic free-providers
 
 ---
 
+## 💳 Paid-Model Cross-Provider Quota Failover
+
+`model-fallback-heuristic` also works out of the box with **paid providers** (`openai`, `anthropic`, `gemini`, `deepseek`, `xai`, `openrouter`, `bedrock`, `vertex`, etc.) so your workflows keep running when one provider exhausts its credits or hits an account quota cap:
+
+- **`one_per_provider: true` *(default)***: When multiple providers are configured, each slot in `fallback_providers` is filled from a **different** provider (1 top match per provider) instead of filling all 3 slots with backup models from the same quota-limited account.
+- **`exclude_primary_provider: true` *(opt-in)***: Strictly excludes your active primary provider from `fallback_providers` so every failover jumps straight to another provider.
+- **Cost & Tier Controls (`paid_only`, `max_cost`, `sort_by: cheapest`)**: Filter exclusively to paid models, cap the blended USD cost per 1M tokens (`max_cost: 5.0`), or rank lowest-cost qualifying models first (`cheapest`).
+- **Provider-Wide `429` Quota Detection**: When an upstream provider returns `insufficient_quota`, `exceeded your current quota`, `credit balance`, `billing hard limit`, or `TERMINAL_QUOTA_EXHAUSTED` (even over HTTP `429`), the hook marks the entire exhausted provider unavailable for the session and immediately re-syncs `fallback_providers` to your other providers.
+
+```bash
+# Terminal CLI: strict cross-provider paid failover capped at $5/1M blended cost, preferring anthropic -> openai -> gemini
+hermes fallback-heuristic set providers=anthropic,openai,gemini sort_by=provider_preference paid_only=true max_cost=5 one_per_provider=true exclude_primary_provider=true
+
+# Or rank cheapest paid models with >=128k context across all configured providers
+hermes fallback-heuristic resolve --paid-only --min-context 128k --sort-by cheapest
+```
+
+```text
+# In-session slash command (no LLM call needed):
+/fallback set providers=anthropic,openai,gemini sort_by=cheapest paid_only=true max_cost=5 exclude_primary_provider=true
+```
+
+---
+
 ## 🎛️ Heuristic Parameters & Ranking Strategies
 
 You can combine any of the following parameters to control how replacement models are filtered and ranked:
@@ -131,10 +155,14 @@ You can combine any of the following parameters to control how replacement model
 | `exclude_providers` | `list[str]` | Providers to exclude from candidate resolution. |
 | `allow_provider_switch` | `bool` (default `true`) | Allow switching to a different authenticated provider when your primary model/provider fails. |
 | `prefer_current_provider` | `bool` (default `false`) | Try candidates on your currently active provider before switching to another provider. |
+| `one_per_provider` | `bool` (default `true`) | Cap selection to one top-ranked fallback model per distinct provider when multiple providers are searched. |
+| `exclude_primary_provider` | `bool` (default `false`) | Exclude the active primary provider from materialized fallbacks so failover always switches providers. |
 | `sort_by` | `str` | Primary ranking strategy (see table below). |
 | `min_context` / `max_context` | `int` or `"128k"`, `"1m"` | Minimum / maximum context window length in tokens. |
 | `min_params` / `max_params` | `float` or `"30b"`, `"70b"` | Minimum / maximum model parameter size in billions (`B`). |
 | `free_only` | `bool` (default `false`) | Restrict candidate selection strictly to free (`$0` / `:free`) models. |
+| `paid_only` | `bool` (default `false`) | Restrict candidate selection strictly to paid models (exclude free/`$0` models). |
+| `max_cost` | `float` (default `0.0`) | Maximum blended USD cost per 1M tokens (`(3 * input + output) / 4`; `0.0` = unlimited). |
 | `require_tools` | `bool` (default `true`) | Require tool/function-calling support so agent workflows don't break. |
 | `flash_only` | `bool` (default `false`) | Restrict to fast/flash/mini/haiku/turbo tier models. |
 | `vendor` | `str` | Filter by model creator/family (`anthropic`, `google`, `qwen`, `deepseek`, `meta-llama`, `nvidia`). |
@@ -150,6 +178,7 @@ You can combine any of the following parameters to control how replacement model
 - **`latest_flash`**: Filters to fast/flash-tier models and ranks the newest ones first.
 - **`smallest`**: Ranks the smallest, fastest models first (while still honoring `min_params` / `min_context`).
 - **`provider_preference`**: Ranks strictly in the order of your `providers` list, then by parameter size and context window within each provider.
+- **`cheapest`**: Ranks lowest blended USD-per-1M-token cost models first (known pricing before unknown pricing), combining cleanly with `paid_only` and `min_context` / `min_params`.
 
 > [!NOTE]
 > **Tool Support Safety (`require_tools: true`):**
@@ -235,10 +264,14 @@ plugins:
         exclude_providers: []
         allow_provider_switch: true
         prefer_current_provider: false
+        one_per_provider: true
+        exclude_primary_provider: false
         sort_by: largest_parameter_count
         min_context: 128000
         min_params: 30
         free_only: true
+        paid_only: false
+        max_cost: 0.0
         require_tools: true
         flash_only: false
         reasoning_effort: default

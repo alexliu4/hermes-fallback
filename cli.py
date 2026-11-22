@@ -219,7 +219,9 @@ def cmd_fallback_list(args) -> None:  # noqa: ARG001
     print(f"  Heuristic criteria:  {criteria.describe()}")
     print(
         f"  Provider switching:  {'enabled' if settings.get('allow_provider_switch', True) else 'disabled'} "
-        f"(prefer current: {'yes' if settings.get('prefer_current_provider', True) else 'no'})"
+        f"(prefer current: {'yes' if settings.get('prefer_current_provider', False) else 'no'}, "
+        f"one per provider: {'yes' if settings.get('one_per_provider', True) else 'no'}, "
+        f"exclude primary: {'yes' if settings.get('exclude_primary_provider', False) else 'no'})"
     )
     print(
         f"  Available providers: {', '.join(available_providers) if available_providers else 'none detected'}\n"
@@ -266,6 +268,10 @@ def cmd_fallback_add(args) -> None:
                 "max_context",
                 "sort_by",
                 "free_only",
+                "paid_only",
+                "max_cost",
+                "one_per_provider",
+                "exclude_primary_provider",
                 "require_tools",
                 "flash_only",
                 "vendor",
@@ -463,6 +469,14 @@ def _criteria_from_cli_args(args, config: Dict[str, Any]) -> FallbackCriteria:
         merged["sort_by"] = args.sort_by
     if getattr(args, "free_only", None) is not None:
         merged["free_only"] = args.free_only
+    if getattr(args, "paid_only", None) is not None:
+        merged["paid_only"] = args.paid_only
+    if getattr(args, "max_cost", None) is not None:
+        merged["max_cost"] = args.max_cost
+    if getattr(args, "one_per_provider", None) is not None:
+        merged["one_per_provider"] = args.one_per_provider
+    if getattr(args, "exclude_primary_provider", None) is not None:
+        merged["exclude_primary_provider"] = args.exclude_primary_provider
     if getattr(args, "require_tools", None) is not None:
         merged["require_tools"] = args.require_tools
     if getattr(args, "flash_only", None) is not None:
@@ -580,7 +594,10 @@ def _parse_kv_pairs(pairs: List[str]) -> Dict[str, Any]:
         "enabled",
         "allow_provider_switch",
         "prefer_current_provider",
+        "one_per_provider",
+        "exclude_primary_provider",
         "free_only",
+        "paid_only",
         "require_tools",
         "flash_only",
         "auto_switch_on_unavailable",
@@ -622,6 +639,8 @@ def cmd_fallback_set(args) -> None:
         "max_context",
         "sort_by",
         "free_only",
+        "paid_only",
+        "max_cost",
         "require_tools",
         "flash_only",
         "vendor",
@@ -630,6 +649,8 @@ def cmd_fallback_set(args) -> None:
         "max_candidates",
         "allow_provider_switch",
         "prefer_current_provider",
+        "one_per_provider",
+        "exclude_primary_provider",
     ):
         val = getattr(args, key, None)
         if val is not None:
@@ -773,6 +794,10 @@ def _add_heuristic_filter_flags(parser: argparse.ArgumentParser) -> None:
             "latest_flash",
             "smallest",
             "provider_preference",
+            "cheapest",
+            "lowest_cost",
+            "cost",
+            "budget",
         ],
         help="Primary ranking dimension",
     )
@@ -784,10 +809,47 @@ def _add_heuristic_filter_flags(parser: argparse.ArgumentParser) -> None:
         help="Restrict to free-tier models",
     )
     parser.add_argument(
+        "--paid-only",
+        dest="paid_only",
+        action="store_true",
+        default=None,
+        help="Restrict to paid models (exclude free/$0 models)",
+    )
+    parser.add_argument(
+        "--max-cost",
+        help="Maximum blended USD cost per 1M tokens (e.g. '5.0', '2.5/m')",
+    )
+    parser.add_argument(
         "--include-paid",
         dest="free_only",
         action="store_false",
         help="Include both free and paid models",
+    )
+    parser.add_argument(
+        "--one-per-provider",
+        dest="one_per_provider",
+        action="store_true",
+        default=None,
+        help="Pick at most one top-ranked candidate per distinct provider",
+    )
+    parser.add_argument(
+        "--no-one-per-provider",
+        dest="one_per_provider",
+        action="store_false",
+        help="Allow multiple candidates from the same provider",
+    )
+    parser.add_argument(
+        "--exclude-primary-provider",
+        dest="exclude_primary_provider",
+        action="store_true",
+        default=None,
+        help="Exclude the active primary provider so every fallback routes to another provider",
+    )
+    parser.add_argument(
+        "--no-exclude-primary-provider",
+        dest="exclude_primary_provider",
+        action="store_false",
+        help="Allow fallback candidates on the active primary provider",
     )
     parser.add_argument(
         "--require-tools",
