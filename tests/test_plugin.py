@@ -1452,5 +1452,182 @@ class TestPaidModelCrossProviderAndCostHeuristics(unittest.TestCase):
             self.assertIn("~$", out_res)
 
 
+class TestHermesV1Compatibility(unittest.TestCase):
+    """Regression tests covering Hermes v1.0.x plugin host, middleware, public API, and providers."""
+
+    def setUp(self):
+        clear_candidate_cache()
+        reset_session_unavailability()
+
+    def tearDown(self):
+        clear_candidate_cache()
+        reset_session_unavailability()
+
+    def test_llm_execution_middleware_unwraps_downstream_execution_error_status_code(self):
+        """Hermes v1.0+ wraps provider errors in _DownstreamExecutionError(original=...); status_code must be unwrapped."""
+
+        class _OriginalPaymentError(Exception):
+            status_code = 402
+
+        class _DownstreamWrapper(Exception):
+            def __init__(self, orig):
+                super().__init__(str(orig))
+                self.original = orig
+
+        cfg = {
+            "model": {"provider": "anthropic", "default": "claude-sonnet-4-6"},
+            "fallback_heuristics": True,
+        }
+        pool = [
+            ModelCandidateMetadata(
+                id="claude-opus-4-6",
+                provider="anthropic",
+                param_size_b=150.0,
+                context_window=200000,
+                supports_tools=True,
+                input_cost_per_m=5.0,
+                output_cost_per_m=25.0,
+            ),
+            ModelCandidateMetadata(
+                id="moonshotai/kimi-k2.5",
+                provider="openrouter",
+                param_size_b=120.0,
+                context_window=200000,
+                supports_tools=True,
+                input_cost_per_m=1.0,
+                output_cost_per_m=3.0,
+            ),
+        ]
+
+        def failing_next(_req):
+            raise _DownstreamWrapper(_OriginalPaymentError("payment required"))
+
+        with patch("handlers.load_hermes_config", return_value=cfg), patch(
+            "config_sync.load_hermes_config", return_value=cfg
+        ), patch("config_sync.save_hermes_config"), patch(
+            "config_sync.discover_existing_providers", return_value=["anthropic", "openrouter"]
+        ), patch(
+            "heuristics.discover_existing_providers", return_value=["anthropic", "openrouter"]
+        ), patch("heuristics.get_candidate_models", return_value=pool):
+            with self.assertRaises(_DownstreamWrapper):
+                llm_execution_middleware(
+                    {"model": "claude-sonnet-4-6"},
+                    failing_next,
+                    provider="anthropic",
+                    model="claude-sonnet-4-6",
+                )
+
+        # Provider-wide 402 must exclude anthropic from materialized fallback_providers
+        chain = cfg.get("fallback_providers") or []
+        self.assertTrue(len(chain) >= 1)
+        self.assertTrue(all(e["provider"] != "anthropic" for e in chain))
+        self.assertEqual(chain[0]["provider"], "openrouter")
+
+    def test_register_skips_llm_execution_inside_isolated_plugin_host(self):
+        """When HERMES_PLUGIN_HOST_PROCESS=1, register() skips llm_execution while keeping llm_request & hooks."""
+        import importlib.util
+
+        init_path = Path(__file__).resolve().parents[1] / "__init__.py"
+        spec = importlib.util.spec_from_file_location("_test_fallback_plugin_init", init_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        middlewares_in_host = []
+        hooks_in_host = []
+
+        class _FakeCtx:
+            def register_tool(self, **kwargs):
+                pass
+
+            def register_hook(self, name, cb):
+                hooks_in_host.append(name)
+
+            def register_middleware(self, kind, cb):
+                middlewares_in_host.append(kind)
+
+            def register_command(self, **kwargs):
+                pass
+
+            def register_cli_command(self, **kwargs):
+                pass
+
+            def register_system_prompt_section(self, **kwargs):
+                pass
+
+        with patch.dict(os.environ, {"HERMES_PLUGIN_HOST_PROCESS": "1"}):
+            mod.register(_FakeCtx())
+
+        self.assertEqual(middlewares_in_host, ["llm_request"])
+        self.assertIn("api_request_error", hooks_in_host)
+
+    def test_public_credential_pool_and_v1_providers_discovery(self):
+        """discover_existing_providers uses public read_credential_pool + v1.0.6 provider env vars."""
+        fake_cp = SimpleNamespace(
+            read_credential_pool=lambda: {
+                "xai-oauth": [{"id": "acc1", "access_token": "tok-xai", "last_status": "ok"}],
+                "minimax-oauth": [{"id": "acc2", "refresh_token": "ref-mm", "last_status": "ok"}],
+                "dead-prov": [{"id": "acc3", "access_token": "dead", "last_status": "dead"}],
+            }
+        )
+        fake_env = {
+            "AZURE_FOUNDRY_API_KEY": "az-key",
+            "ARCEEAI_API_KEY": "arc-key",
+            "TOKENHUB_API_KEY": "th-key",
+            "ACTUAL_API_KEY": "act-key",
+            "GMI_API_KEY": "gmi-key",
+            "RAMP_ROUTER_API_KEY": "rr-key",
+            "MODEL_API_KEY": "meta-key",
+        }
+        with patch.dict(sys.modules, {"agent.credential_pool": fake_cp}), patch(
+            "heuristics._read_secret_or_env", side_effect=lambda k: fake_env.get(k, "")
+        ), patch("heuristics._iter_public_provider_profiles", return_value=[]):
+            found = discover_existing_providers(config={})
+
+        for expected in (
+            "xai-oauth",
+            "minimax-oauth",
+            "azure-foundry",
+            "arcee",
+            "tencent-tokenhub",
+            "actual",
+            "gmi",
+            "router",
+            "meta-ai",
+        ):
+            self.assertIn(expected, found)
+        self.assertNotIn("dead-prov", found)
+
+        # v1.0.6 aliases normalize cleanly
+        self.assertEqual(normalize_provider_name("grok-oauth"), "xai-oauth")
+        self.assertEqual(normalize_provider_name("gmi-cloud"), "gmi")
+        self.assertEqual(normalize_provider_name("ramp-router"), "router")
+        self.assertEqual(normalize_provider_name("actual-computer"), "actual")
+        self.assertEqual(normalize_provider_name("muse-spark"), "meta-ai")
+        self.assertEqual(normalize_provider_name("llama.cpp"), "llamacpp")
+
+    def test_per_model_native_reasoning_override_survives_stock_hermes_core(self):
+        """Even when core resolve_per_model_reasoning_effort returns None for 'default', plugin honors native."""
+        from reasoning import resolve_per_model_reasoning_effort
+
+        fake_hc = SimpleNamespace(resolve_per_model_reasoning_effort=lambda model, overrides: None)
+        with patch.dict(sys.modules, {"hermes_constants": fake_hc}):
+            rc = resolve_per_model_reasoning_effort("openai/gpt-5", {"openai/gpt-5": "default"})
+        self.assertEqual(rc, {"native": True})
+
+    def test_slash_command_accepts_hermes_v1_dispatch_context_kwargs(self):
+        """handle_slash_command accepts extra context kwargs passed by Hermes v1.0+ command dispatch."""
+        cfg = {
+            "model": {"provider": "anthropic", "default": "claude-sonnet-4-6"},
+            "plugins": {"entries": {"model-fallback-heuristic": {"settings": {"first_launch_completed": True}}}},
+        }
+        with patch("handlers.load_hermes_config", return_value=cfg), patch(
+            "config_sync.load_hermes_config", return_value=cfg
+        ):
+            out = handle_slash_command(
+                "status", source="cli", session_id="s1", session_key="k1", platform="cli"
+            )
+        self.assertIn("Model Fallback Heuristic Status:", out)
+
+
 if __name__ == "__main__":
     unittest.main()

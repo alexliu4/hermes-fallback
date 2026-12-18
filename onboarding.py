@@ -223,7 +223,7 @@ FREE_PROVIDER_CATALOG_META: Dict[str, Dict[str, Any]] = {
         "display_name": "Tencent TokenHub",
         "recommended": False,
         "signup_url": "https://tokenhub.tencentmaas.com",
-        "env_vars": ["TENCENT_TOKENHUB_API_KEY"],
+        "env_vars": ["TOKENHUB_API_KEY", "TENCENT_TOKENHUB_API_KEY"],
         "free_tier_type": "free_models_catalog",
         "summary": "Free preview models (`hy3-preview`, `hy3`) on Tencent TokenHub.",
         "default_free_samples": [
@@ -350,7 +350,7 @@ def check_free_model_providers(
 
             req = _urlreq.Request(
                 "https://models.dev/api.json",
-                headers={"User-Agent": "hermes-fallback-heuristic/0.2"},
+                headers={"User-Agent": "hermes-fallback-heuristic/0.3"},
             )
             with _urlreq.urlopen(req, timeout=4.0) as resp:
                 reg = _json.loads(resp.read().decode("utf-8"))

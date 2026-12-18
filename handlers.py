@@ -739,6 +739,9 @@ def llm_execution_middleware(
         return effective_next(request)
     except Exception as exc:
         try:
+            # Hermes v1.0+ wraps downstream provider errors in _DownstreamExecutionError(exc)
+            # where the original API error carrying status_code lives on `.original`.
+            raw_exc = getattr(exc, "original", None) or getattr(exc, "__cause__", None) or exc
             provider = str(
                 kwargs.get("provider") or getattr(context, "provider", "") or ""
             ).strip()
@@ -748,8 +751,10 @@ def llm_execution_middleware(
                 or (request.get("model") if isinstance(request, dict) else "")
                 or ""
             ).strip()
-            status_code = getattr(exc, "status_code", None)
-            err_text = _extract_error_text(error=exc)
+            status_code = getattr(raw_exc, "status_code", None)
+            if status_code is None:
+                status_code = getattr(exc, "status_code", None)
+            err_text = _extract_error_text(error=raw_exc)
             provider_wide = _is_provider_wide_failure(
                 status_code=status_code,
                 error_text=err_text,
@@ -841,7 +846,7 @@ def _parse_key_value_tokens(tokens: list[str]) -> tuple[dict[str, Any], list[str
     return kv, positional
 
 
-def handle_slash_command(raw_args: str = "") -> str:
+def handle_slash_command(raw_args: str = "", **_context: Any) -> str:
     """Handle ``/fallback`` and ``/fallback-heuristic`` in-session slash commands without an LLM call."""
     text = (raw_args or "").strip()
     try:

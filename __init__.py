@@ -9,6 +9,7 @@ and reasoning effort — working seamlessly with or without an LLM call.
 
 from __future__ import annotations
 
+import os
 from typing import Any, Mapping
 
 try:
@@ -275,7 +276,11 @@ def register(ctx: Any) -> None:
 
     # 3. Middleware (declared in plugin.yaml provides_middleware)
     ctx.register_middleware("llm_request", llm_request_middleware)
-    ctx.register_middleware("llm_execution", llm_execution_middleware)
+    # In Hermes isolated plugin-host mode (HERMES_PLUGIN_HOST_PROCESS=1), execution middleware's
+    # next_call cannot be proxied as a callable across the RPC boundary; skip registering it there
+    # and rely on api_request_error + llm_request (both fully host-compatible).
+    if os.environ.get("HERMES_PLUGIN_HOST_PROCESS") != "1":
+        ctx.register_middleware("llm_execution", llm_execution_middleware)
 
     # 4. In-session slash commands (work without an LLM call)
     if hasattr(ctx, "register_command"):

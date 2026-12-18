@@ -79,89 +79,195 @@ PROVIDER_ALIASES: dict[str, str] = {
     "or": "openrouter",
     "anthropic": "anthropic",
     "claude": "anthropic",
+    "claude-oauth": "anthropic",
+    "claude-code": "anthropic",
     "openai": "openai",
+    "openai-api": "openai",
     "gpt": "openai",
     "openai-codex": "openai-codex",
+    "openai_codex": "openai-codex",
     "codex": "openai-codex",
     "chatgpt": "openai-codex",
+    "chatgpt-codex": "openai-codex",
     "gemini": "gemini",
     "google": "gemini",
     "google-gemini": "gemini",
+    "google-ai-studio": "gemini",
     "ai-studio": "gemini",
     "aistudio": "gemini",
     "deepseek": "deepseek",
+    "deepseek-chat": "deepseek",
+    "deep-seek": "deepseek",
     "zai": "zai",
     "z-ai": "zai",
+    "z.ai": "zai",
     "z_ai": "zai",
     "glm": "zai",
     "zhipu": "zai",
     "bigmodel": "zai",
     "kimi-coding": "kimi-coding",
+    "kimi-for-coding": "kimi-coding",
     "kimi": "kimi-coding",
     "moonshot": "kimi-coding",
+    "kimi-coding-cn": "kimi-coding-cn",
+    "kimi-cn": "kimi-coding-cn",
+    "moonshot-cn": "kimi-coding-cn",
     "minimax": "minimax",
+    "mini-max": "minimax",
     "minimax-global": "minimax",
     "minimax-cn": "minimax-cn",
+    "minimax-china": "minimax-cn",
     "minimax_cn": "minimax-cn",
+    "minimax-oauth": "minimax-oauth",
+    "minimax_oauth": "minimax-oauth",
+    "minimax-portal": "minimax-oauth",
+    "minimax-oauth-io": "minimax-oauth",
     "nvidia": "nvidia",
     "nim": "nvidia",
     "nvidia-nim": "nvidia",
+    "build-nvidia": "nvidia",
+    "nemotron": "nvidia",
     "xai": "xai",
+    "x-ai": "xai",
+    "x.ai": "xai",
     "grok": "xai",
+    "xai-oauth": "xai-oauth",
+    "grok-oauth": "xai-oauth",
+    "x-ai-oauth": "xai-oauth",
+    "xai-grok-oauth": "xai-oauth",
     "huggingface": "huggingface",
     "hf": "huggingface",
+    "hugging-face": "huggingface",
+    "huggingface-hub": "huggingface",
     "copilot": "copilot",
     "github-copilot": "copilot",
     "gh-copilot": "copilot",
     "copilot-acp": "copilot-acp",
     "bedrock": "bedrock",
     "aws-bedrock": "bedrock",
+    "amazon-bedrock": "bedrock",
+    "amazon": "bedrock",
     "aws": "bedrock",
     "vertex": "vertex",
     "google-vertex": "vertex",
     "vertex-ai": "vertex",
+    "gcp-vertex": "vertex",
+    "vertexai": "vertex",
     "opencode-zen": "opencode-zen",
+    "opencode_zen": "opencode-zen",
+    "opencode": "opencode-zen",
     "zen": "opencode-zen",
     "opencode-go": "opencode-go",
     "opencode_go": "opencode-go",
+    "opencode-go-sub": "opencode-go",
     "ai-gateway": "ai-gateway",
+    "ai_gateway": "ai-gateway",
     "vercel": "ai-gateway",
+    "vercel-ai-gateway": "ai-gateway",
     "aigw": "ai-gateway",
+    "aigateway": "ai-gateway",
     "alibaba": "alibaba",
+    "alibaba-cloud": "alibaba",
     "dashscope": "alibaba",
+    "qwen-dashscope": "alibaba",
     "qwen": "alibaba",
     "aliyun": "alibaba",
+    "alibaba-cn": "alibaba-cn",
+    "dashscope-cn": "alibaba-cn",
+    "alibaba-cloud-cn": "alibaba-cn",
+    "alibaba-coding-plan": "alibaba-coding-plan",
+    "alibaba_coding": "alibaba-coding-plan",
+    "alibaba-coding": "alibaba-coding-plan",
+    "alibaba_coding_plan": "alibaba-coding-plan",
+    "dashscope-coding": "alibaba-coding-plan",
+    "alibaba-coding-plan-cn": "alibaba-coding-plan-cn",
+    "alibaba-coding-cn": "alibaba-coding-plan-cn",
+    "dashscope-coding-cn": "alibaba-coding-plan-cn",
+    "alibaba-token-plan": "alibaba-token-plan",
+    "dashscope-token-plan": "alibaba-token-plan",
+    "alibaba-token-plan-cn": "alibaba-token-plan-cn",
+    "dashscope-token-plan-cn": "alibaba-token-plan-cn",
     "xiaomi": "xiaomi",
     "mimo": "xiaomi",
+    "xiaomi-mimo": "xiaomi",
     "kilocode": "kilocode",
+    "kilo-code": "kilocode",
+    "kilo-gateway": "kilocode",
     "kilo": "kilocode",
     "deepinfra": "deepinfra",
+    "deep-infra": "deepinfra",
+    "deepinfra-ai": "deepinfra",
     "fireworks": "fireworks",
     "fireworks-ai": "fireworks",
+    "fw": "fireworks",
     "novita": "novita",
     "novita-ai": "novita",
+    "novitaai": "novita",
     "upstage": "upstage",
     "solar": "upstage",
     "stepfun": "stepfun",
+    "step": "stepfun",
+    "stepfun-coding-plan": "stepfun",
     "arcee": "arcee",
+    "arcee-ai": "arcee",
+    "arceeai": "arcee",
     "nebius": "nebius-token-factory",
     "nebius-token-factory": "nebius-token-factory",
+    "nebius-tokenfactory": "nebius-token-factory",
+    "nebius-tf": "nebius-token-factory",
+    "token-factory": "nebius-token-factory",
+    "tokenfactory": "nebius-token-factory",
     "tencent-tokenhub": "tencent-tokenhub",
     "tokenhub": "tencent-tokenhub",
+    "tencent": "tencent-tokenhub",
+    "tencent-cloud": "tencent-tokenhub",
+    "tencentmaas": "tencent-tokenhub",
+    "tencent-tokenplan": "tencent-tokenplan",
+    "tokenplan": "tencent-tokenplan",
+    "tencent-lkeap": "tencent-tokenplan",
     "commandcode": "commandcode",
+    "commandcode-chat": "commandcode",
+    "commandcode-anthropic": "commandcode-anthropic",
+    "commandcode-claude": "commandcode-anthropic",
+    "actual": "actual",
+    "actual-computer": "actual",
+    "actualcomputer": "actual",
+    "aci": "actual",
+    "gmi": "gmi",
+    "gmi-cloud": "gmi",
+    "gmicloud": "gmi",
+    "router": "router",
+    "ramp-router": "router",
+    "ramp": "router",
+    "router.com": "router",
     "ollama-cloud": "ollama-cloud",
+    "ollama_cloud": "ollama-cloud",
     "qwen-oauth": "qwen-oauth",
-    "alibaba-coding-plan": "alibaba-coding-plan",
+    "qwen-portal": "qwen-oauth",
+    "qwen-cli": "qwen-oauth",
     "azure-foundry": "azure-foundry",
     "azure": "azure-foundry",
+    "azure-ai-foundry": "azure-foundry",
+    "azure-ai": "azure-foundry",
     "meta-ai": "meta-ai",
+    "meta": "meta-ai",
+    "muse": "meta-ai",
+    "muse-spark": "meta-ai",
+    "model-api": "meta-ai",
+    "msl": "meta-ai",
     "ollama": "ollama",
     "lmstudio": "lmstudio",
     "lm-studio": "lmstudio",
+    "lm_studio": "lmstudio",
+    "llamacpp": "llamacpp",
+    "llama.cpp": "llamacpp",
+    "llama-cpp": "llamacpp",
     "vllm": "vllm",
 }
 
 MULTI_PROVIDER_TOKENS: frozenset[str] = frozenset({"auto", "existing", "any", "all", "*"})
+
+_LOCAL_PROVIDERS: frozenset[str] = frozenset({"ollama", "lmstudio", "vllm", "llamacpp"})
 
 # Environment variables that authenticate each provider (checked via get_secret)
 PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
@@ -173,7 +279,8 @@ PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
     "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "deepseek": ("DEEPSEEK_API_KEY",),
     "zai": ("ZAI_API_KEY", "GLM_API_KEY", "Z_AI_API_KEY"),
-    "kimi-coding": ("KIMI_API_KEY", "MOONSHOT_API_KEY"),
+    "kimi-coding": ("KIMI_API_KEY", "KIMI_CODING_API_KEY", "MOONSHOT_API_KEY"),
+    "kimi-coding-cn": ("KIMI_CN_API_KEY",),
     "minimax": ("MINIMAX_API_KEY",),
     "minimax-cn": ("MINIMAX_CN_API_KEY",),
     "nvidia": ("NVIDIA_API_KEY", "NGC_API_KEY"),
@@ -186,7 +293,11 @@ PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
     "opencode-go": ("OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"),
     "ai-gateway": ("AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"),
     "alibaba": ("DASHSCOPE_API_KEY", "ALIBABA_API_KEY"),
-    "alibaba-coding-plan": ("DASHSCOPE_CODING_PLAN_API_KEY", "DASHSCOPE_API_KEY"),
+    "alibaba-cn": ("DASHSCOPE_API_KEY",),
+    "alibaba-coding-plan": ("ALIBABA_CODING_PLAN_API_KEY", "DASHSCOPE_CODING_PLAN_API_KEY", "DASHSCOPE_API_KEY"),
+    "alibaba-coding-plan-cn": ("ALIBABA_CODING_PLAN_CN_API_KEY", "ALIBABA_CODING_PLAN_API_KEY", "DASHSCOPE_API_KEY"),
+    "alibaba-token-plan": ("ALIBABA_TOKEN_PLAN_API_KEY",),
+    "alibaba-token-plan-cn": ("ALIBABA_TOKEN_PLAN_CN_API_KEY", "ALIBABA_TOKEN_PLAN_API_KEY"),
     "xiaomi": ("XIAOMI_API_KEY", "MIMO_API_KEY"),
     "kilocode": ("KILOCODE_API_KEY",),
     "deepinfra": ("DEEPINFRA_API_KEY",),
@@ -194,14 +305,21 @@ PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
     "novita": ("NOVITA_API_KEY",),
     "upstage": ("UPSTAGE_API_KEY",),
     "stepfun": ("STEPFUN_API_KEY",),
-    "arcee": ("ARCEE_API_KEY",),
-    "nebius-token-factory": ("NEBIUS_API_KEY",),
-    "tencent-tokenhub": ("TENCENT_TOKENHUB_API_KEY",),
+    "arcee": ("ARCEEAI_API_KEY", "ARCEE_API_KEY"),
+    "nebius-token-factory": ("NEBIUS_API_KEY", "NEBIUS_TOKEN_FACTORY_API_KEY"),
+    "tencent-tokenhub": ("TOKENHUB_API_KEY", "TENCENT_TOKENHUB_API_KEY"),
+    "tencent-tokenplan": ("TOKENPLAN_API_KEY",),
     "commandcode": ("COMMANDCODE_API_KEY",),
-    "azure-foundry": ("AZURE_API_KEY", "AZURE_OPENAI_API_KEY"),
+    "commandcode-anthropic": ("COMMANDCODE_API_KEY",),
+    "actual": ("ACTUAL_API_KEY",),
+    "gmi": ("GMI_API_KEY",),
+    "router": ("RAMP_ROUTER_API_KEY", "ROUTER_API_KEY"),
+    "azure-foundry": ("AZURE_FOUNDRY_API_KEY", "AZURE_API_KEY", "AZURE_OPENAI_API_KEY"),
+    "meta-ai": ("MODEL_API_KEY", "META_API_KEY", "META_MODEL_API_KEY"),
+    "qwen-oauth": ("QWEN_API_KEY",),
     "ollama-cloud": ("OLLAMA_API_KEY",),
     "ollama": ("OLLAMA_API_KEY", "OLLAMA_HOST"),
-    "lmstudio": ("LMSTUDIO_API_KEY", "LMSTUDIO_BASE_URL"),
+    "lmstudio": ("LM_API_KEY", "LM_BASE_URL", "LMSTUDIO_API_KEY", "LMSTUDIO_BASE_URL"),
 }
 
 # Default provider priority when searching across existing providers without an explicit preference list
@@ -215,15 +333,26 @@ DEFAULT_PROVIDER_ORDER: tuple[str, ...] = (
     "deepseek",
     "zai",
     "kimi-coding",
+    "kimi-coding-cn",
     "minimax",
+    "minimax-oauth",
     "xai",
+    "xai-oauth",
     "nvidia",
     "copilot",
     "bedrock",
     "vertex",
     "alibaba",
+    "alibaba-cn",
     "qwen-oauth",
     "alibaba-coding-plan",
+    "alibaba-coding-plan-cn",
+    "alibaba-token-plan",
+    "alibaba-token-plan-cn",
+    "meta-ai",
+    "actual",
+    "gmi",
+    "router",
     "deepinfra",
     "fireworks",
     "nebius-token-factory",
@@ -237,13 +366,16 @@ DEFAULT_PROVIDER_ORDER: tuple[str, ...] = (
     "arcee",
     "azure-foundry",
     "tencent-tokenhub",
+    "tencent-tokenplan",
     "commandcode",
+    "commandcode-anthropic",
     "minimax-cn",
     "xiaomi",
     "kilocode",
     "ollama-cloud",
     "ollama",
     "lmstudio",
+    "llamacpp",
 )
 
 # Providers that are primarily paid unless free_only is explicitly requested
@@ -256,17 +388,28 @@ PAID_FIRST_PROVIDERS: frozenset[str] = frozenset(
         "deepseek",
         "zai",
         "kimi-coding",
+        "kimi-coding-cn",
         "minimax",
         "minimax-cn",
+        "minimax-oauth",
         "xai",
+        "xai-oauth",
         "nvidia",
         "copilot",
         "copilot-acp",
         "bedrock",
         "vertex",
         "alibaba",
+        "alibaba-cn",
         "qwen-oauth",
         "alibaba-coding-plan",
+        "alibaba-coding-plan-cn",
+        "alibaba-token-plan",
+        "alibaba-token-plan-cn",
+        "meta-ai",
+        "actual",
+        "gmi",
+        "router",
         "deepinfra",
         "fireworks",
         "nebius-token-factory",
@@ -276,7 +419,9 @@ PAID_FIRST_PROVIDERS: frozenset[str] = frozenset(
         "arcee",
         "azure-foundry",
         "tencent-tokenhub",
+        "tencent-tokenplan",
         "commandcode",
+        "commandcode-anthropic",
         "huggingface",
         "opencode-zen",
         "opencode-go",
@@ -286,9 +431,36 @@ PAID_FIRST_PROVIDERS: frozenset[str] = frozenset(
         "ollama-cloud",
         "ollama",
         "lmstudio",
+        "llamacpp",
         "vllm",
     }
 )
+
+
+def _iter_public_provider_profiles() -> list[Any]:
+    """Return registered Hermes ProviderProfile objects via the public ``providers`` API."""
+    try:
+        import providers as _providers_registry
+
+        names = _providers_registry.list_providers()
+        out: list[Any] = []
+        for item in names or []:
+            prof = item if hasattr(item, "name") else _providers_registry.get_provider_profile(str(item))
+            if prof is not None and getattr(prof, "name", ""):
+                out.append(prof)
+        return out
+    except Exception:
+        return []
+
+
+def _profile_credential_env_vars(profile: Any) -> tuple[str, ...]:
+    """Extract credential (non-BASE_URL) env vars declared on a public ProviderProfile."""
+    raw_vars = getattr(profile, "env_vars", ()) or ()
+    return tuple(
+        str(v).strip()
+        for v in raw_vars
+        if isinstance(v, str) and v.strip() and not v.strip().upper().endswith("_BASE_URL")
+    )
 
 
 def normalize_provider_name(provider: str | None) -> str:
@@ -298,7 +470,20 @@ def normalize_provider_name(provider: str | None) -> str:
         return ""
     if raw.startswith("custom:"):
         return raw
-    return PROVIDER_ALIASES.get(raw, raw)
+    if raw in PROVIDER_ALIASES:
+        return PROVIDER_ALIASES[raw]
+    # Consult Hermes's public provider registry for newly added/plugin provider aliases
+    try:
+        import providers as _providers_registry
+
+        prof = _providers_registry.get_provider_profile(raw)
+        if prof is not None and getattr(prof, "name", ""):
+            pname = str(prof.name).strip().lower()
+            if pname and pname != "custom":
+                return PROVIDER_ALIASES.get(pname, pname)
+    except Exception:
+        pass
+    return raw
 
 
 def parse_provider_list(raw: Any) -> tuple[str, ...]:
@@ -359,9 +544,9 @@ def discover_existing_providers(
 ) -> list[str]:
     """Discover all existing (authenticated or configured) model providers on this system.
 
-    Works completely without a model call by inspecting:
-    1. Hermes's ``list_authenticated_providers`` / ``get_auth_status``
-    2. Environment variables / Hermes secret_scope for provider API keys
+    Works completely without a model call using Hermes's public plugin surfaces:
+    1. Public ``agent.credential_pool.read_credential_pool()`` for OAuth & pooled API-key accounts
+    2. Public ``providers`` registry + ``agent.secret_scope.get_secret()`` for provider API keys
     3. ``config.yaml`` (``model.provider``, ``providers``, ``custom_providers``, ``fallback_providers``)
     """
     cfg = _load_active_config(config)
@@ -372,49 +557,42 @@ def discover_existing_providers(
         if norm and norm not in MULTI_PROVIDER_TOKENS and norm not in discovered:
             discovered.append(norm)
 
-    # 1. Primary configured provider in config.yaml (if authenticated or configured)
+    # 1. Primary configured provider in config.yaml
     model_cfg = cfg.get("model")
     primary_provider = ""
     if isinstance(model_cfg, dict):
         primary_provider = normalize_provider_name(model_cfg.get("provider"))
 
-    # 2. Query Hermes Core's authenticated provider discovery when available
+    # 2. Query Hermes's public read-only credential pool (covers OAuth & pooled API-key accounts)
     try:
-        from hermes_cli.model_switch_providers import list_authenticated_providers
+        from agent.credential_pool import read_credential_pool
 
-        try:
-            entries = list_authenticated_providers(
-                current_provider=primary_provider,
-                user_providers=cfg.get("providers") if isinstance(cfg.get("providers"), dict) else None,
-                custom_providers=cfg.get("custom_providers") if isinstance(cfg.get("custom_providers"), list) else None,
-                non_blocking_catalogs=True,
-                probe_custom_providers=False,
-            )
-        except TypeError:
-            entries = list_authenticated_providers()
-        for entry in entries or []:
-            if isinstance(entry, dict):
-                slug = entry.get("slug") or entry.get("id")
-                if slug:
-                    _add(str(slug))
+        pool_map = read_credential_pool()
+        if isinstance(pool_map, dict):
+            for pool_pid, entries in pool_map.items():
+                if not isinstance(entries, list) or not entries:
+                    continue
+                has_usable = any(
+                    isinstance(item, dict)
+                    and str(item.get("last_status") or "").lower() != "dead"
+                    and (item.get("access_token") or item.get("refresh_token") or item.get("agent_key"))
+                    for item in entries
+                )
+                if has_usable:
+                    _add(str(pool_pid))
     except Exception as exc:
-        logger.debug("list_authenticated_providers probe skipped: %s", exc)
+        logger.debug("read_credential_pool discovery skipped: %s", exc)
 
-    # 3. Check Hermes auth status for OAuth / portal providers
-    try:
-        from hermes_cli.auth import get_auth_status
+    # 3. Check environment variables declared by Hermes's public provider registry
+    for prof in _iter_public_provider_profiles():
+        pname = str(getattr(prof, "name", "") or "").strip().lower()
+        if not pname or pname == "custom":
+            continue
+        env_keys = _profile_credential_env_vars(prof)
+        if env_keys and any(_read_secret_or_env(k) for k in env_keys):
+            _add(pname)
 
-        for pid in ("nous", "openai-codex", "copilot", "anthropic", "qwen-oauth"):
-            try:
-                st = get_auth_status(pid)
-                if isinstance(st, dict) and st.get("logged_in"):
-                    _add(pid)
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-    # 4. Check environment variables for provider API keys
+    # 4. Check built-in environment variable map for all known providers
     for pid, env_keys in PROVIDER_ENV_VARS.items():
         if any(_read_secret_or_env(k) for k in env_keys):
             _add(pid)
@@ -425,7 +603,7 @@ def discover_existing_providers(
             # Include primary provider if it has credentials or is a local/custom provider
             if (
                 primary_provider in discovered
-                or primary_provider in ("ollama", "lmstudio", "vllm")
+                or primary_provider in _LOCAL_PROVIDERS
                 or primary_provider.startswith("custom:")
             ):
                 _add(primary_provider)
@@ -462,7 +640,7 @@ def discover_existing_providers(
                         if fp and (
                             fb_entry.get("api_key")
                             or (fb_entry.get("key_env") and _read_secret_or_env(str(fb_entry["key_env"])))
-                            or fp in ("ollama", "lmstudio", "vllm")
+                            or fp in _LOCAL_PROVIDERS
                         ):
                             _add(fp)
 
@@ -482,7 +660,7 @@ def is_provider_available(
     norm = normalize_provider_name(provider)
     if not norm or norm in MULTI_PROVIDER_TOKENS:
         return bool(discover_existing_providers(config=config))
-    if norm in ("ollama", "lmstudio", "vllm"):
+    if norm in _LOCAL_PROVIDERS:
         return True
     existing = discover_existing_providers(config=config)
     if norm in existing:
@@ -505,14 +683,21 @@ def get_provider_status_list(
         primary_provider = normalize_provider_name(cfg["model"].get("provider"))
 
     all_providers: list[str] = []
-    for p in (*existing, *DEFAULT_PROVIDER_ORDER):
+    dynamic_env_vars: dict[str, tuple[str, ...]] = {}
+    for prof in _iter_public_provider_profiles():
+        pname = normalize_provider_name(getattr(prof, "name", ""))
+        if pname and pname != "custom":
+            evars = _profile_credential_env_vars(prof)
+            if evars:
+                dynamic_env_vars[pname] = evars
+    for p in (*existing, *DEFAULT_PROVIDER_ORDER, *dynamic_env_vars.keys()):
         norm = normalize_provider_name(p)
         if norm and norm not in all_providers:
             all_providers.append(norm)
 
     results: list[dict[str, Any]] = []
     for pid in all_providers:
-        env_keys = PROVIDER_ENV_VARS.get(pid, ())
+        env_keys = tuple(dict.fromkeys((*PROVIDER_ENV_VARS.get(pid, ()), *dynamic_env_vars.get(pid, ()))))
         active_env = [k for k in env_keys if _read_secret_or_env(k)]
         is_auth = pid in existing
         info: dict[str, Any] = {
@@ -2262,13 +2447,22 @@ def _gather_generic_candidates(
         candidates_by_id.update(_gather_custom_provider_candidates(provider_norm, base_url=base_url))
 
     # 2. Cached models.dev or model_catalog.json on disk
+    public_profile = None
+    try:
+        import providers as _providers_registry
+
+        public_profile = _providers_registry.get_provider_profile(provider_norm)
+    except Exception:
+        public_profile = None
+
     try:
         mdev_path = _get_hermes_home() / "cache" / "models_dev.json"
         if mdev_path.is_file():
             raw = json.loads(mdev_path.read_text(encoding="utf-8-sig"))
             data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
             if isinstance(data, dict):
-                prov_block = data.get(provider_norm)
+                mdev_id = str(getattr(public_profile, "models_dev_id", "") or "").strip().lower()
+                prov_block = data.get(provider_norm) or (data.get(mdev_id) if mdev_id else None)
                 models_dict = prov_block.get("models") if isinstance(prov_block, dict) else None
                 if isinstance(models_dict, dict):
                     for mid in models_dict:
@@ -2287,7 +2481,25 @@ def _gather_generic_candidates(
                     mid, provider=provider_norm, base_url=base_url
                 )
 
-    # 4. Also check custom config definitions for non-prefixed named providers
+    # 4. Public Hermes ProviderProfile static/fallback models (auto-supports newly added Hermes providers)
+    if not candidates_by_id and public_profile is not None:
+        profile_models: list[str] = []
+        for raw_m in (*(getattr(public_profile, "static_models", ()) or ()), *(getattr(public_profile, "fallback_models", ()) or ())):
+            if isinstance(raw_m, tuple) and raw_m:
+                mid = str(raw_m[0]).strip()
+            elif isinstance(raw_m, dict):
+                mid = str(raw_m.get("id") or raw_m.get("model") or "").strip()
+            else:
+                mid = str(raw_m or "").strip()
+            if mid and mid not in profile_models:
+                profile_models.append(mid)
+        for mid in profile_models:
+            cand = enrich_model_metadata(mid, provider=provider_norm, base_url=base_url)
+            if not cand.supports_tools:
+                cand.supports_tools = True
+            candidates_by_id[mid] = cand
+
+    # 5. Also check custom config definitions for non-prefixed named providers
     if not candidates_by_id:
         candidates_by_id.update(_gather_custom_provider_candidates(provider_norm, base_url=base_url))
 

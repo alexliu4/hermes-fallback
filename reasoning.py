@@ -51,7 +51,9 @@ def resolve_per_model_reasoning_effort(
     try:
         from hermes_constants import resolve_per_model_reasoning_effort as _core_resolve
 
-        return _core_resolve(model, overrides)
+        core_res = _core_resolve(model, overrides)
+        if core_res is not None:
+            return core_res
     except Exception:
         pass
 
