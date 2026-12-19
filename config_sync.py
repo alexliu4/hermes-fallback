@@ -791,11 +791,18 @@ def sync_fallback_chain_to_config(
             existing_provs = discover_existing_providers(config=cfg)
             if existing_provs:
                 crit_obj.provider = "existing"
-                if "free" not in str(rule_copy.get("heuristic") or "").lower() and not (
-                    isinstance(rule_copy.get("criteria"), dict)
-                    and rule_copy["criteria"].get("free_only") is True
-                ):
-                    crit_obj.free_only = bool(settings.get("free_only", False))
+                # Provider switching must preserve the original pricing policy,
+                # including alias-based and nested free-only settings.
+
+        if crit_obj.free_only:
+            requested = list(crit_obj.providers)
+            if not requested:
+                requested = (discover_existing_providers(config=cfg)
+                             if crit_obj.provider in MULTI_PROVIDER_TOKENS else [crit_obj.provider])
+            available = [p for p in requested if is_provider_available(p, config=cfg)]
+            if not available:
+                continue
+            crit_obj.providers = tuple(available)
 
         rule_copy["criteria"] = crit_obj.to_dict()
         rule_copy["provider"] = crit_obj.provider

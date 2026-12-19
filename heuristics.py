@@ -36,6 +36,7 @@ import os
 import re
 import time
 from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -2012,23 +2013,48 @@ def _enrich_from_known_specs(meta: ModelCandidateMetadata, model_id: str) -> Non
         meta.source = "builtin_spec"
 
 
+def _parse_nonnegative_price(value: Any) -> Optional[Decimal]:
+    """Reject missing, malformed, negative and non-finite prices, including booleans."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+        if amount.is_finite() and 0 <= amount <= Decimal("1e100"):
+            return amount
+    except (InvalidOperation, ValueError, TypeError):
+        pass
+    return None
+
+
 def _apply_openrouter_pricing(meta: ModelCandidateMetadata, pricing: Any) -> None:
-    """Populate per-1M token costs and free flag from an OpenRouter per-token pricing dict."""
+    """Apply authoritative per-token pricing; never let a free slug override it."""
+    meta.is_free = False
+    meta.input_cost_per_m = meta.output_cost_per_m = None
     if not isinstance(pricing, dict):
         return
-    try:
-        raw_p = pricing.get("prompt")
-        raw_c = pricing.get("completion")
-        p_val = float(raw_p) if raw_p is not None and raw_p != "" else None
-        c_val = float(raw_c) if raw_c is not None and raw_c != "" else None
-        if p_val is not None and p_val >= 0:
-            meta.input_cost_per_m = round(p_val * 1_000_000.0, 6)
-        if c_val is not None and c_val >= 0:
-            meta.output_cost_per_m = round(c_val * 1_000_000.0, 6)
-        if p_val is not None and c_val is not None and p_val == 0.0 and c_val == 0.0:
-            meta.is_free = True
-    except (ValueError, TypeError):
-        pass
+    prompt = _parse_nonnegative_price(pricing.get("prompt"))
+    completion = _parse_nonnegative_price(pricing.get("completion"))
+    if prompt is not None:
+        meta.input_cost_per_m = float(prompt * 1_000_000)
+    if completion is not None:
+        meta.output_cost_per_m = float(completion * 1_000_000)
+    # A free label does not override additional metered charges or tiered pricing.
+    # Unknown pricing fields are deliberately not treated as verified zero.
+    extra_free = all(
+        _parse_nonnegative_price(value) == 0
+        for key, value in pricing.items()
+        if key not in ("prompt", "completion", "overrides")
+    )
+    overrides = pricing.get("overrides")
+    meta.is_free = prompt == 0 and completion == 0 and extra_free and overrides in (None, [])
+
+
+
+def _mark_unverified_free(meta: ModelCandidateMetadata) -> None:
+    """Retain offline candidates for non-free resolution, but not stale free promises."""
+    if meta.is_free:
+        meta.is_free = False
+        meta.input_cost_per_m = meta.output_cost_per_m = None
 
 
 def _enrich_from_raw_item(meta: ModelCandidateMetadata, model_id: str, raw_item: dict[str, Any]) -> None:
@@ -2052,7 +2078,7 @@ def _enrich_from_raw_item(meta: ModelCandidateMetadata, model_id: str, raw_item:
         meta.is_flash = True
     if not meta.param_size_b:
         meta.param_size_b = extract_param_size_b(model_id, meta.name)
-    meta.source = "openrouter_api"
+    meta.source = f"{meta.provider}_api"
 
 
 def _enrich_from_openrouter_cache(meta: ModelCandidateMetadata, model_id: str) -> None:
@@ -2086,18 +2112,6 @@ def _enrich_from_openrouter_cache(meta: ModelCandidateMetadata, model_id: str) -
     except Exception as exc:
         logger.debug("OpenRouter cache lookup failed for %s: %s", model_id, exc, exc_info=True)
 
-
-def _enrich_from_nous_pricing(meta: ModelCandidateMetadata, model_id: str) -> None:
-    """Enrich Nous Portal models from cached catalog or slug heuristics."""
-    try:
-        if is_free_model_slug(model_id):
-            meta.is_free = True
-        if not model_id.startswith(
-            ("voyageai/", "sentence-transformers/", "thenlper/", "baai/", "intfloat/")
-        ):
-            meta.supports_tools = True
-    except Exception as exc:
-        logger.debug("Nous pricing lookup failed for %s: %s", model_id, exc, exc_info=True)
 
 
 def _enrich_from_models_dev(meta: ModelCandidateMetadata, model_id: str, provider: str) -> None:
@@ -2215,17 +2229,20 @@ def enrich_model_metadata(
     meta.is_free = is_free_model_slug(model_id)
 
     if isinstance(raw_item, dict):
-        _enrich_from_raw_item(meta, model_id, raw_item)
+        # Built-in specs are useful for approximate size/release metadata only.
+        # Live pricing, context and explicit capabilities take precedence.
         _enrich_from_known_specs(meta, model_id)
-        if meta.is_free:
-            meta.input_cost_per_m = 0.0
-            meta.output_cost_per_m = 0.0
+        meta.supports_tools = False
+        _enrich_from_raw_item(meta, model_id, raw_item)
+        if provider_norm == "nous" and not isinstance(raw_item.get("supported_parameters"), list):
+            capabilities = raw_item.get("capabilities")
+            if isinstance(capabilities, dict):
+                meta.supports_tools = capabilities.get("tools") is True or capabilities.get("tool_call") is True
+            elif isinstance(capabilities, list):
+                meta.supports_tools = "tools" in capabilities or "tool_call" in capabilities
         return meta
 
     if provider_norm == "openrouter":
-        _enrich_from_openrouter_cache(meta, model_id)
-    elif provider_norm in ("nous", "nousresearch", "nous-portal"):
-        _enrich_from_nous_pricing(meta, model_id)
         _enrich_from_openrouter_cache(meta, model_id)
 
     _enrich_from_models_dev(meta, model_id, provider_norm)
@@ -2268,65 +2285,92 @@ def clear_candidate_cache() -> None:
     _CANDIDATE_CACHE.clear()
 
 
-def _gather_nous_candidates(
-    provider_norm: str, force_refresh: bool = False
-) -> dict[str, ModelCandidateMetadata]:
-    """Gather candidates for Nous Research Portal."""
-    candidates_by_id: dict[str, ModelCandidateMetadata] = {}
+def _catalog_entry_expired(item: dict[str, Any]) -> bool:
+    """Honor explicit catalog expiry dates; unknown formats cannot certify a free offer."""
+    expiry = item.get("expiration_date")
+    if expiry is None or expiry == "":
+        return False
     try:
-        cat_path = _get_hermes_home() / "cache" / "model_catalog.json"
-        if cat_path.is_file():
-            data = json.loads(cat_path.read_text(encoding="utf-8-sig"))
-            m_list = data.get("providers", {}).get("nous", {}).get("models", [])
-            for item in m_list:
-                mid = str(item.get("id") if isinstance(item, dict) else item or "").strip()
-                if mid:
-                    cand = enrich_model_metadata(mid, provider="nous")
-                    if is_free_model_slug(mid):
-                        cand.is_free = True
-                        cand.input_cost_per_m = 0.0
-                        cand.output_cost_per_m = 0.0
-                        cand.supports_tools = True
-                    candidates_by_id[mid] = cand
-    except Exception as exc:
-        logger.debug("Nous disk catalog probe failed in fallback heuristics: %s", exc, exc_info=True)
-
-    if not candidates_by_id:
-        for mid in _BUILTIN_PROVIDER_CATALOGS.get("nous", ()):
-            cand = enrich_model_metadata(mid, provider="nous")
-            if is_free_model_slug(mid):
-                cand.is_free = True
-                cand.input_cost_per_m = 0.0
-                cand.output_cost_per_m = 0.0
-                cand.supports_tools = True
-            candidates_by_id[mid] = cand
-
-    return candidates_by_id
+        date = datetime.date.fromisoformat(str(expiry))
+        return date <= datetime.datetime.now(datetime.timezone.utc).date()
+    except (ValueError, TypeError):
+        try:
+            deadline = datetime.datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if deadline.tzinfo is None:
+                return True
+            return deadline <= datetime.datetime.now(datetime.timezone.utc)
+        except (ValueError, TypeError):
+            return True
 
 
-def _load_openrouter_live_catalog(provider_norm: str) -> dict[str, ModelCandidateMetadata]:
-    candidates_by_id: dict[str, ModelCandidateMetadata] = {}
+def _load_live_catalog(provider: str, url: str) -> Optional[dict[str, ModelCandidateMetadata]]:
+    """Read the provider's public catalog. None signals failure; {} is an empty catalog."""
     try:
         import urllib.request
 
         req = urllib.request.Request(
-            "https://openrouter.ai/api/v1/models",
-            headers={"Accept": "application/json", "User-Agent": "hermes-fallback-plugin/1.0"},
+            url, headers={"Accept": "application/json", "User-Agent": "hermes-fallback-plugin/1.0"}
         )
         with urllib.request.urlopen(req, timeout=6.0) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-        live_items = payload.get("data") if isinstance(payload, dict) else None
-        if isinstance(live_items, list):
-            for item in live_items:
-                if isinstance(item, dict):
-                    mid = str(item.get("id") or "").strip()
-                    if mid:
-                        candidates_by_id[mid] = enrich_model_metadata(
-                            mid, provider=provider_norm, raw_item=item
-                        )
+            payload = json.loads(resp.read().decode("utf-8"), parse_float=Decimal)
+        items = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return None
+        candidates = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            mid = item.get("id")
+            if isinstance(mid, str) and mid.strip() and not _catalog_entry_expired(item):
+                candidate = enrich_model_metadata(mid.strip(), provider=provider, raw_item=item)
+                endpoints = item.get("endpoints")
+                if isinstance(endpoints, list) and not any(
+                    isinstance(endpoint, str) and endpoint.endswith("/chat/completions") for endpoint in endpoints
+                ):
+                    _mark_unverified_free(candidate)
+                candidates[mid.strip()] = candidate
+        return candidates
     except Exception as exc:
-        logger.debug("Live OpenRouter catalog probe failed: %s", exc, exc_info=True)
-    return candidates_by_id
+        logger.debug("Live %s catalog probe failed: %s", provider, exc)
+        return None
+
+
+def _load_nous_live_catalog(provider_norm: str) -> Optional[dict[str, ModelCandidateMetadata]]:
+    return _load_live_catalog(provider_norm, "https://inference-api.nousresearch.com/v1/models")
+
+
+def _gather_nous_candidates(
+    provider_norm: str, force_refresh: bool = False, *, allow_network: bool = True
+) -> dict[str, ModelCandidateMetadata]:
+    """Prefer live Nous catalog; offline discovery never certifies a free promotion."""
+    live = _load_nous_live_catalog(provider_norm) if allow_network else None
+    if live is not None:
+        return live
+    candidates = {}
+    try:
+        cat_path = _get_hermes_home() / "cache" / "model_catalog.json"
+        if cat_path.is_file():
+            data = json.loads(cat_path.read_text(encoding="utf-8-sig"))
+            for item in data.get("providers", {}).get("nous", {}).get("models", []):
+                mid = item.get("id") if isinstance(item, dict) else item
+                if isinstance(mid, str) and mid.strip():
+                    candidates[mid.strip()] = enrich_model_metadata(mid.strip(), provider=provider_norm)
+    except Exception as exc:
+        logger.debug("Nous disk catalog probe failed: %s", exc)
+    if not candidates:
+        candidates = {
+            mid: enrich_model_metadata(mid, provider=provider_norm)
+            for mid in _BUILTIN_PROVIDER_CATALOGS.get("nous", ())
+        }
+    # Do not resurrect promotional routes from old catalogs, even in paid mode.
+    candidates = {mid: cand for mid, cand in candidates.items() if not is_free_model_slug(mid)}
+    for cand in candidates.values():
+        _mark_unverified_free(cand)
+    return candidates
+
+
+def _load_openrouter_live_catalog(provider_norm: str) -> Optional[dict[str, ModelCandidateMetadata]]:
+    return _load_live_catalog(provider_norm, "https://openrouter.ai/api/v1/models")
 
 
 def _load_openrouter_static_catalog(provider_norm: str) -> dict[str, ModelCandidateMetadata]:
@@ -2374,16 +2418,17 @@ def _load_openrouter_disk_catalog(provider_norm: str) -> dict[str, ModelCandidat
 
 
 def _gather_openrouter_candidates(
-    provider_norm: str, force_refresh: bool = False
+    provider_norm: str, force_refresh: bool = False, *, allow_network: bool = True
 ) -> dict[str, ModelCandidateMetadata]:
-    """Gather candidates for OpenRouter through live API, static catalog, or disk cache."""
-    candidates_by_id = _load_openrouter_live_catalog(provider_norm)
-    if not candidates_by_id:
-        candidates_by_id = _load_openrouter_static_catalog(provider_norm)
-    if not candidates_by_id:
-        candidates_by_id = _load_openrouter_disk_catalog(provider_norm)
-
-    return candidates_by_id
+    """Never treat the static or disk catalog as proof of current free pricing."""
+    live = _load_openrouter_live_catalog(provider_norm) if allow_network else None
+    if live is not None:
+        return live
+    candidates = _load_openrouter_static_catalog(provider_norm) or _load_openrouter_disk_catalog(provider_norm)
+    candidates = {mid: cand for mid, cand in candidates.items() if not is_free_model_slug(mid)}
+    for cand in candidates.values():
+        _mark_unverified_free(cand)
+    return candidates
 
 
 def _gather_custom_provider_candidates(
@@ -2512,6 +2557,7 @@ def get_candidate_models(
     force_refresh: bool = False,
     config: Optional[dict[str, Any]] = None,
     providers: Optional[ tuple[str, ...] | list[str] ] = None,
+    *, allow_network: bool = True,
 ) -> list[ModelCandidateMetadata]:
     """Gather candidate models for one or more providers, enriched with metadata.
 
@@ -2543,6 +2589,7 @@ def get_candidate_models(
                     base_url=base_url,
                     force_refresh=force_refresh,
                     config=config,
+                    allow_network=allow_network,
                 )
             )
         return combined
@@ -2555,23 +2602,39 @@ def get_candidate_models(
     cache_key = (home_key, provider_norm, base_url_norm)
     now = time.monotonic()
 
-    if not force_refresh and cache_key in _CANDIDATE_CACHE:
+    if allow_network and not force_refresh and cache_key in _CANDIDATE_CACHE:
         cached_ts, cached_candidates = _CANDIDATE_CACHE[cache_key]
         ttl = _CANDIDATE_CACHE_TTL if cached_candidates else _CANDIDATE_NEGATIVE_CACHE_TTL
+        if provider_norm in ("nous", "openrouter") and not any(c.source == f"{provider_norm}_api" for c in cached_candidates):
+            ttl = _CANDIDATE_NEGATIVE_CACHE_TTL
         if now - cached_ts < ttl:
             return cached_candidates
 
     candidates_by_id: dict[str, ModelCandidateMetadata] = {}
 
     if provider_norm in ("nous", "nousresearch", "nous-portal"):
-        candidates_by_id.update(_gather_nous_candidates(provider_norm, force_refresh))
+        candidates_by_id.update(_gather_nous_candidates(provider_norm, force_refresh, allow_network=allow_network))
     elif provider_norm == "openrouter":
-        candidates_by_id.update(_gather_openrouter_candidates(provider_norm, force_refresh))
+        candidates_by_id.update(_gather_openrouter_candidates(provider_norm, force_refresh, allow_network=allow_network))
     else:
         candidates_by_id.update(_gather_generic_candidates(provider_norm, base_url_norm, force_refresh))
 
     res = list(candidates_by_id.values())
-    _CANDIDATE_CACHE[cache_key] = (now, res)
+    # Generic remote catalogs cannot certify current account-level or promotional
+    # pricing. Keep their candidates for non-free selection, but fail closed for
+    # free-only mode until a provider-specific verified catalog is implemented.
+    if provider_norm not in ("nous", "openrouter") and provider_norm not in _LOCAL_PROVIDERS:
+        for cand in res:
+            _mark_unverified_free(cand)
+    canonical_base_urls = {
+        "nous": "https://inference-api.nousresearch.com/v1",
+        "openrouter": "https://openrouter.ai/api/v1",
+    }
+    if provider_norm in canonical_base_urls and base_url_norm and base_url_norm.rstrip("/") != canonical_base_urls[provider_norm]:
+        for cand in res:
+            _mark_unverified_free(cand)
+    if allow_network:
+        _CANDIDATE_CACHE[cache_key] = (now, res)
     return res
 
 

@@ -310,84 +310,21 @@ def check_free_model_providers(
     *,
     allow_network: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Run a live/cached check across provider catalogs to find all providers offering free models.
+    """Report the same free candidates as the resolver, not promotional samples.
 
-    Inspects:
-    1. ``models.dev`` registry (`cost.input == 0 and cost.output == 0` or `:free`/`-free` models)
-    2. Live/cached OpenRouter model metadata (`fetch_model_metadata`)
-    3. Nous Portal `freeRecommendedModels` (`fetch_nous_recommended_models`)
-    4. Hermes `provider_model_ids` for `openrouter`, `opencode-zen`, `kilocode`, `opencode-go`, etc.
-    5. Built-in heuristic candidate catalogs (`get_candidate_models`)
-
-    Returns a sorted list of provider dicts (recommended providers first, with OpenRouter #1).
+    Catalog eligibility is not proof of account quota or successful inference.
+    Offline mode does not fetch catalogs or seed the online candidate cache.
     """
     cfg = config if isinstance(config, dict) else load_hermes_config()
     existing_set = set(discover_existing_providers(config=cfg))
-
-    discovered_free_models: Dict[str, List[str]] = {
-        pid: [] for pid in FREE_PROVIDER_CATALOG_META
-    }
-
-    def _add_free_model(pid: str, model_id: str) -> None:
-        if not pid or not model_id:
-            return
-        bucket = discovered_free_models.setdefault(pid, [])
-        if model_id not in bucket:
-            bucket.append(model_id)
-
-    # 1. Probe models.dev registry (cached on disk or live HTTPS) for $0 cost models
-    try:
-        reg = None
-        cache_path = _get_hermes_home() / "cache" / "models_dev.json"
-        if cache_path.is_file():
-            import json as _json
-
-            raw_cache = _json.loads(cache_path.read_text(encoding="utf-8-sig"))
-            reg = raw_cache.get("data") if isinstance(raw_cache, dict) and "data" in raw_cache else raw_cache
-        elif allow_network:
-            import json as _json
-            import urllib.request as _urlreq
-
-            req = _urlreq.Request(
-                "https://models.dev/api.json",
-                headers={"User-Agent": "hermes-fallback-heuristic/0.3"},
-            )
-            with _urlreq.urlopen(req, timeout=4.0) as resp:
-                reg = _json.loads(resp.read().decode("utf-8"))
-        if isinstance(reg, dict):
-            for mdev_id, pdata in reg.items():
-                if not isinstance(pdata, dict):
-                    continue
-                canon = normalize_provider_name(mdev_id) or mdev_id
-                if canon not in FREE_PROVIDER_CATALOG_META:
-                    continue
-                models_dict = pdata.get("models") or {}
-                if not isinstance(models_dict, dict):
-                    continue
-                for mid, mdata in models_dict.items():
-                    if not isinstance(mdata, dict):
-                        continue
-                    cost = mdata.get("cost")
-                    is_zero = (
-                        isinstance(cost, dict)
-                        and cost.get("input") == 0
-                        and cost.get("output") == 0
-                    ) or "free" in str(mid).lower()
-                    if is_zero:
-                        _add_free_model(canon, str(mid))
-    except Exception as exc:
-        logger.debug("models.dev free provider scan skipped: %s", exc)
-
-    # 2. Probe our plugin's own candidate resolver & fallback samples (works 100% offline or online)
-    for pid, meta in FREE_PROVIDER_CATALOG_META.items():
+    discovered_free_models: Dict[str, List[str]] = {}
+    for pid in dict.fromkeys([*FREE_PROVIDER_CATALOG_META, *sorted(existing_set)]):
         try:
-            for cand in get_candidate_models(provider=pid, force_refresh=False):
-                if cand.is_free or pid == "gemini":
-                    _add_free_model(pid, cand.id)
-        except Exception:
-            pass
-        for sample in meta.get("default_free_samples", []):
-            _add_free_model(pid, sample)
+            candidates = get_candidate_models(provider=pid, config=cfg, allow_network=allow_network)
+            discovered_free_models[pid] = list(dict.fromkeys(c.id for c in candidates if c.is_free))
+        except Exception as exc:
+            logger.debug("Free catalog scan for %s failed: %s", pid, exc)
+            discovered_free_models[pid] = []
 
     # Assemble structured provider report
     priority_order = [
@@ -432,7 +369,11 @@ def check_free_model_providers(
                 "env_vars": env_vars,
                 "env_keys_configured": configured_envs,
                 "free_tier_type": meta.get("free_tier_type") or "free_models_catalog",
-                "summary": meta.get("summary") or f"{len(models)} free model(s) detected.",
+                "summary": ("Gemini free-tier eligibility depends on the project/billing account; not verified by this resolver."
+                            if pid == "gemini" else
+                            f"{len(models)} catalog-verified free model(s); authentication and quota are separate."
+                            if pid in ("nous", "openrouter") else
+                            meta.get("summary") or f"{len(models)} free model(s) detected."),
             }
         )
 
@@ -504,7 +445,7 @@ def format_first_launch_guide(
         env_str = ", ".join(p.get("env_vars") or []) or "(none needed)"
         samples = ", ".join(p.get("sample_free_models", [])[:3])
         lines.append(
-            f"  {idx}. {p['display_name']} (`{p['provider']}`) [{status}] — {p['free_model_count']} free/tier models"
+            f"  {idx}. {p['display_name']} (`{p['provider']}`) [{status}] — {p['free_model_count']} eligible free models"
         )
         lines.append(f"     • {p['summary']}")
         lines.append(f"     • Sample models: {samples}")
@@ -519,7 +460,7 @@ def format_first_launch_guide(
             samples = ", ".join(p.get("sample_free_models", [])[:2])
             lines.append(
                 f"  {idx}. {p['display_name']} (`{p['provider']}`) [{status}] — "
-                f"{p['free_model_count']} free model(s) ({samples})"
+                f"{p['free_model_count']} eligible free model(s) ({samples})"
             )
             lines.append(f"     • Key URL: {p['signup_url']}  (env: `{env_str}`)")
 

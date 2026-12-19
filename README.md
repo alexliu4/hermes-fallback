@@ -170,6 +170,35 @@ You can combine any of the following parameters to control how replacement model
 | `reasoning_effort` | `str` | Reasoning effort for fallback models (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `default`). |
 | `max_candidates` | `int` (default `3`) | Number of concrete fallback candidates materialized per heuristic rule. |
 
+### Verified free-only discovery
+
+For Nous and OpenRouter the resolver uses the provider's public live model catalog as
+the authority for free pricing. Both prompt and completion prices must be explicitly
+zero; a model name ending in `:free` alone is not sufficient. Supported tool calling
+must be explicitly advertised by the live catalog when `require_tools` is enabled.
+No LLM request or credential transmission is needed for catalog discovery.
+
+Live lookups are cached for up to five minutes per Hermes profile; unsuccessful
+lookups are retried after 30 seconds. Expired or repriced promotions are removed
+on refresh. If the live catalog is unavailable, offline catalogs can still supply
+non-promotional candidates for ordinary resolution, but cannot certify free routes.
+The managed free fallback chain is refreshed before each turn, using the existing
+catalog cache. If no eligible route exists, the managed free chain is empty.
+
+`free-providers` now reports resolver-discovered free candidates, not static example
+names or every Gemini model. The report is a catalog view, not proof of account
+entitlement, remaining quota, or tool-call success. Generic remote provider catalogs
+(including Gemini) are not trusted as free-tier verification. Consequently they
+remain available for normal resolution, but are excluded from free-only selection
+until provider-specific verification exists. Local-provider behavior is unchanged.
+
+**Important:** Manual fallback entries, paid rules, and the primary model retain
+their existing behavior; `free_only` applies to the generated heuristic candidates,
+not every potential Hermes route. Catalog prices may change during the cache window
+or between discovery and inference. Use the provider's billing controls to prevent
+unexpected charges; live metadata is not a billing guarantee. The plugin does not
+probe inference to determine account-level free quota.
+
 ### Supported `sort_by` Strategies
 
 - **`largest_parameter_count`** *(default)*: Ranks models with the highest parameter count (`B`) first, breaking ties by context window and release date.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import shlex
@@ -28,6 +29,7 @@ try:
         get_provider_status_list,
         normalize_provider_name,
         parse_provider_list,
+        parse_fallback_criteria,
         resolve_fallback_entry,
         select_top_candidates,
     )
@@ -58,6 +60,7 @@ except ImportError:
         get_provider_status_list,
         normalize_provider_name,
         parse_provider_list,
+        parse_fallback_criteria,
         resolve_fallback_entry,
         select_top_candidates,
     )
@@ -588,13 +591,30 @@ def pre_llm_call_hook(**kwargs: Any) -> None:
         if not settings.get("enabled", True) or not settings.get("auto_sync_config", True):
             return
         fp = cfg.get("fallback_providers")
-        if not fp:
+        # Re-materialize free rules on every turn (catalog lookups are TTL-cached);
+        # otherwise a populated chain can retain expired promotions indefinitely.
+        entries = fp if isinstance(fp, list) else [fp] if isinstance(fp, dict) else []
+        rules = cfg.get("fallback_heuristic_rules")
+        rules = rules if isinstance(rules, list) else []
+
+        def free_rule(entry: Any) -> bool:
+            if not isinstance(entry, dict):
+                return False
+            resolved = entry.get("_resolved_criteria")
+            if isinstance(resolved, dict):
+                return parse_fallback_criteria(resolved).free_only
+            return parse_fallback_criteria(entry).free_only
+
+        if not fp or settings.get("free_only") or any(free_rule(e) for e in [*entries, *rules]):
+            before = copy.deepcopy(cfg)
             sync_fallback_chain_to_config(
                 cfg,
-                save=True,
+                save=False,
                 exclude_providers=list(_SESSION_UNAVAILABLE_PROVIDERS),
                 exclude_models=list(_SESSION_UNAVAILABLE_MODELS),
             )
+            if cfg != before:
+                save_hermes_config(cfg)
     except Exception as exc:
         logger.debug("pre_llm_call_hook skipped: %s", exc)
 
