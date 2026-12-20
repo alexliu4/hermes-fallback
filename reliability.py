@@ -24,6 +24,28 @@ BASES = {"openrouter": "https://openrouter.ai/api/v1",
          "nous": "https://inference-api.nousresearch.com/v1"}
 PROVIDER_ERRORS = {"authentication", "billing", "quota"}
 BLOCKED = "fallback-policy/blocked:free"
+HANDOFF = "fallback-policy/next-provider:free"
+
+
+class RouteUnavailable(RuntimeError):
+    """A local preflight decision for the native Hermes recovery loop."""
+
+    status_code = 400
+
+    def __init__(self):
+        super().__init__("Active route unavailable. Try the next configured provider.")
+
+
+def handoff():
+    # Hermes catches ordinary exceptions raised before next_call and sends the
+    # original payload. Only its downstream error envelope escapes that handler.
+    try:
+        from hermes_cli.middleware import _DownstreamExecutionError
+        wrapped = _DownstreamExecutionError(RouteUnavailable())
+    except Exception:
+        log.error("Native fallback handoff unsupported by this Hermes build; blocked")
+        return None
+    raise wrapped
 
 
 def active(settings):

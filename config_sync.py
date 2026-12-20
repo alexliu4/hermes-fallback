@@ -108,27 +108,41 @@ def _normalize_provider_id(value: str) -> str:
     return normalize_provider_name(value) or value.lower()
 
 
-def load_hermes_config() -> dict[str, Any]:
-    """Load config.yaml via hermes_cli.config.load_config."""
-    try:
-        from hermes_cli.config import load_config
+class ConfigUnavailable(RuntimeError):
+    """A failed profile read must never behave like a successful policy reset."""
 
-        cfg = load_config()
-        if isinstance(cfg, dict):
-            return cfg
+
+def load_hermes_config() -> dict[str, Any]:
+    try:
+        from importlib import import_module
+        host = import_module("hermes_cli.config")
+    except ImportError:
+        # Standalone resolver and tests have no live configuration. Middleware
+        # rejects this empty snapshot before it can authorize a request.
+        return {}
+    try:
+        # The merged reader can recover malformed YAML by returning defaults.
+        # Read the backing document through Hermes (including remote profiles).
+        doc = None
+        if hasattr(host, "read_config_doc") and hasattr(host, "get_config_path"):
+            doc = host.read_config_doc(host.get_config_path())
+            if not isinstance(doc, dict) or not doc:
+                raise ConfigUnavailable("Empty or invalid profile document")
+        cfg = host.load_config()
+        if not isinstance(cfg, dict) or not cfg:
+            raise ConfigUnavailable("Missing profile settings")
+        if doc and get_plugin_settings(doc).get("strict_free_only"):
+            if not get_plugin_settings(cfg).get("strict_free_only"):
+                raise ConfigUnavailable("Merged settings lost the strict routing policy")
+        return cfg
     except Exception as exc:
-        logger.debug("load_config failed: %s", exc)
-    return {}
+        raise ConfigUnavailable("Could not verify Hermes configuration") from exc
 
 
 def save_hermes_config(config: dict[str, Any]) -> None:
-    """Save config.yaml via hermes_cli.config.save_config."""
-    try:
-        from hermes_cli.config import save_config
-
-        save_config(config)
-    except Exception as exc:
-        logger.warning("Failed to save config via hermes_cli.config.save_config: %s", exc)
+    """Surface write failures instead of printing a false success message."""
+    from hermes_cli.config import save_config
+    save_config(config)
 
 
 def effective_runtime_provider(
@@ -566,6 +580,20 @@ def _iter_fallback_entries(raw: Any, config: dict[str, Any] | None = None) -> li
     return deduped
 
 
+def _legacy_routes(cfg):
+    """Preserve saved preferences and later edits, including distinct overrides."""
+    original = cfg.get("fallback_saved_legacy")
+    added = cfg.get("fallback_model")
+    if not original or not added or original == added:
+        return copy.deepcopy(original or added)
+    combined = []
+    for group in (original, added):
+        for entry in group if isinstance(group, list) else [group]:
+            if entry not in combined:
+                combined.append(copy.deepcopy(entry))
+    return combined
+
+
 def get_stored_fallback_rules(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Return the raw, declarative fallback rules stored in config.
 
@@ -606,7 +634,7 @@ def get_stored_fallback_rules(config: dict[str, Any] | None) -> list[dict[str, A
                     seen.add(ident)
                     rules.append(copy.deepcopy(entry))
 
-    fm_raw = config.get("fallback_saved_legacy", config.get("fallback_model"))
+    fm_raw = _legacy_routes(config)
     fm_candidates = (
         [fm_raw] if isinstance(fm_raw, dict) else fm_raw if isinstance(fm_raw, list) else []
     )
@@ -756,7 +784,8 @@ def sync_fallback_chain_to_config(
 
     if not heuristics_on:
         if "fallback_saved_legacy" in cfg:
-            cfg["fallback_model"] = cfg.pop("fallback_saved_legacy")
+            cfg["fallback_model"] = _legacy_routes(cfg)
+            cfg.pop("fallback_saved_legacy")
         # When heuristics are turned off, keep only user static entries (plus any static fallback on rules)
         restored: list[dict[str, Any]] = list(user_static_entries)
         cfg["fallback_providers"] = restored
@@ -781,7 +810,8 @@ def sync_fallback_chain_to_config(
 
     if policy and policy.strict and "fallback_model" in cfg:
         # The legacy key is also read independently by core.
-        cfg["fallback_saved_legacy"] = cfg.pop("fallback_model")
+        cfg["fallback_saved_legacy"] = _legacy_routes(cfg)
+        cfg.pop("fallback_model")
     if "fallback_saved_legacy" in cfg:
         legacy = cfg["fallback_saved_legacy"]
         if policy and policy.strict:
@@ -789,7 +819,8 @@ def sync_fallback_chain_to_config(
                 if policy.allowed(item.get("provider"), item.get("model", ""), item.get("base_url")):
                     usable_static.append(dict(item, _managed_by_heuristic_plugin=True))
         else:
-            cfg["fallback_model"] = cfg.pop("fallback_saved_legacy")
+            cfg["fallback_model"] = _legacy_routes(cfg)
+            cfg.pop("fallback_saved_legacy")
 
     # Resolve declarative heuristic rules (or synthesize a rule from plugin settings if none exist)
     rules_to_resolve = list(declarative_rules)

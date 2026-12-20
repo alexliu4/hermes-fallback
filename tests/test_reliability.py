@@ -271,7 +271,8 @@ class Reliability(unittest.TestCase):
         """Optional integration with the installed Hermes middleware dispatcher."""
         try:
             from hermes_cli.middleware import run_llm_execution_middleware
-            from hermes_cli import plugins
+            from importlib import import_module
+            plugins = import_module("hermes_cli.plugins")
         except ImportError:
             self.skipTest("Hermes dispatcher unavailable")
         manager = SimpleNamespace(_middleware={"llm_execution":[handlers.llm_execution_middleware]})
@@ -322,3 +323,142 @@ class Reliability(unittest.TestCase):
         data = Path(self.folder.name, "fallback-health", "routes.sqlite3").read_bytes()
         for word in (b"private-prompt", b"secret-token", b"fixture"):
             self.assertNotIn(word, data)
+
+    def test_only_cross_provider_survives(self):
+        self.down.add(LIGHT)
+        self.auth.update(logged_in=True)
+        self.assertEqual([item["provider"] for item in self.sync()], ["nous"])
+        req = self.request(messages=[{"content":"private"}])
+        self.assertEqual(req, {"model": r.HANDOFF})
+        terminal = Mock()
+        class Envelope(Exception):
+            def __init__(self, original):
+                self.original = original
+        with patch.dict(sys.modules, {"hermes_cli.middleware": SimpleNamespace(
+                _DownstreamExecutionError=Envelope)}):
+            with self.assertRaises(Envelope) as caught:
+                handlers.llm_execution_middleware(req, terminal, provider=OR)
+        terminal.assert_not_called()
+        verdict = handlers.classify_degraded_endpoint(error=caught.exception.original)
+        self.assertTrue(verdict["should_fallback"])
+        self.assertFalse(verdict["should_rotate_credential"])
+        self.assertFalse(verdict["retryable"])
+        self.assertEqual(r.failures(), {})
+        # A separate provider client gets a rebuilt request, not the old client's headers.
+        terminal.return_value = "hello"
+        self.assertEqual(handlers.llm_execution_middleware(
+            {"model": FLASH}, terminal, provider="nous"), "hello")
+        terminal.assert_called_once_with({"model": FLASH})
+
+    def test_no_handoff_when_provider_switch_disabled(self):
+        self.auth.update(logged_in=True)
+        self.cfg["fallback_heuristic_settings"]["allow_provider_switch"] = False
+        self.cfg["fallback_providers"] = [route(FLASH, "nous")]
+        self.assertEqual(self.request()["model"], r.BLOCKED)
+
+    def test_old_host_does_not_dispatch_placeholder(self):
+        terminal = Mock()
+        with patch.dict(sys.modules, {"hermes_cli.middleware": SimpleNamespace()}):
+            handlers.llm_execution_middleware({"model":r.HANDOFF}, terminal, provider=OR)
+        terminal.assert_not_called()
+
+    def test_read_failure_blocks_then_recovers(self):
+        for failed in (OSError("unreadable"), {}, None):
+            terminal = Mock()
+            with patch.object(handlers, "load_hermes_config", side_effect=[failed, failed]):
+                req = self.request("billable", messages=[{"content":"private"}])
+                self.assertEqual(req, {"model": r.BLOCKED})
+                handlers.llm_execution_middleware({"model":"billable"}, terminal, provider=OR)
+                terminal.assert_not_called()
+        self.assertEqual(self.request()["model"], LIGHT)
+
+    def test_mid_request_config_loss(self):
+        terminal = Mock()
+        req = self.request()
+        with patch.object(handlers, "load_hermes_config", side_effect=OSError):
+            handlers.llm_execution_middleware(req, terminal, provider=OR)
+        terminal.assert_not_called()
+
+    def test_stale_automatic_save_defers_to_concurrent_edit(self):
+        import copy
+        old = copy.deepcopy(self.cfg)
+        result = copy.deepcopy(old)
+        result["fallback_providers"] = []
+        self.cfg["fallback_model"] = route("new")
+        handlers._save_refresh(old, result)
+        handlers.save_hermes_config.assert_not_called()
+
+    def test_legacy_merge_is_lossless_across_restart_and_disable(self):
+        original = route("paid")
+        additional = route("another-paid")
+        self.cfg["fallback_model"] = original
+        self.sync()
+        self.cfg["fallback_model"] = [additional, original]
+        for _ in range(2):
+            self.reset()
+            self.sync()
+            self.assertEqual(self.cfg["fallback_saved_legacy"], [original, additional])
+            self.assertNotIn("fallback_model", self.cfg)
+        self.cfg["fallback_model"] = route("last")
+        self.cfg["fallback_heuristics"] = False
+        self.sync()
+        self.assertEqual(self.cfg["fallback_model"], [original, additional, route("last")])
+
+    def test_failure_propagates_through_real_dispatcher(self):
+        try:
+            from hermes_cli.middleware import run_llm_execution_middleware
+            from importlib import import_module
+            plugins = import_module("hermes_cli.plugins")
+        except ImportError:
+            self.skipTest("Hermes dispatcher unavailable")
+        self.down.add(LIGHT)
+        self.auth["logged_in"] = True
+        self.sync()
+        manager = SimpleNamespace(_middleware={"llm_execution":[handlers.llm_execution_middleware]})
+        with patch.object(plugins, "_delivery_manager", return_value=manager):
+            terminal = Mock()
+            with self.assertRaises(r.RouteUnavailable):
+                run_llm_execution_middleware(self.request(), terminal, provider=OR)
+            terminal.assert_not_called()
+            with patch.object(handlers, "load_hermes_config", side_effect=OSError):
+                run_llm_execution_middleware({"model":"paid"}, terminal, provider=OR)
+            terminal.assert_not_called()
+
+
+class ConfigReadTests(unittest.TestCase):
+    def test_broken_raw_config_cannot_downgrade_to_defaults(self):
+        for raw in (ValueError("bad yaml"), None, [], {}, {"fallback_heuristic_settings":{"strict_free_only":True}}):
+            fake = SimpleNamespace(get_config_path=lambda: "fixture",
+                                   read_config_doc=Mock(side_effect=[raw]),
+                                   load_config=lambda: {"model": {"default": "paid"}})
+            with patch.dict(sys.modules, {"hermes_cli.config": fake}):
+                with self.assertRaises(sync.ConfigUnavailable):
+                    sync.load_hermes_config()
+                send = Mock()
+                handlers.llm_execution_middleware({"model":"paid"}, send, provider=OR)
+                send.assert_not_called()
+
+    def test_error_never_writes_default_configuration(self):
+        fake = SimpleNamespace(load_config=Mock(side_effect=OSError), save_config=Mock())
+        with patch.dict(sys.modules, {"hermes_cli.config":fake}):
+            handlers.on_session_start_hook()
+            handlers.pre_llm_call_hook()
+            handlers.api_request_error_hook(status_code=401, provider=OR, model=ULTRA)
+            fake.save_config.assert_not_called()
+
+    def test_automatic_refresh_uses_host_lock_and_rechecks(self):
+        import threading
+        lock = threading.RLock()
+        file_lock = threading.RLock()
+        fake = SimpleNamespace(_CONFIG_LOCK=lock, _path_write_lock=lambda *_: file_lock,
+                               supports_file_tooling=lambda: True, get_config_path=lambda:"fixture")
+        old = {"fallback_model":route("old")}
+        new = {"fallback_model":route("new")}
+        def save(data):
+            self.assertTrue(lock._is_owned() and file_lock._is_owned())
+            self.assertEqual(data, new)
+        with patch.dict(sys.modules, {"hermes_cli.config":fake}), patch.object(
+                handlers, "load_hermes_config", return_value=old), patch.object(
+                handlers, "save_hermes_config", side_effect=save) as write:
+            handlers._save_refresh(old, new)
+            write.assert_called_once()

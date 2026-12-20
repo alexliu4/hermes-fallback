@@ -929,6 +929,8 @@ def setup_cli_parser(parser: argparse.ArgumentParser) -> None:
     """Configure argparse subparsers for ``hermes fallback-heuristic`` / ``hermes fallback``."""
     subparsers = parser.add_subparsers(dest="fallback_command")
 
+    subparsers.add_parser("check-handoff", help="Test native fallback classification without inference")
+    subparsers.add_parser("verify-install", help="Check loaded plugin directory and native recovery support")
     doctor = subparsers.add_parser("doctor", help="Inspect routing eligibility without inference")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--refresh", action="store_true", help="Refresh pricing and endpoint metadata")
@@ -1070,6 +1072,57 @@ def doctor_text(cfg, refresh=False, as_json=False):
     return "\n".join(lines)
 
 
+def cmd_verify_install(args):
+    """Exercise the loaded CLI and require the supported native middleware contract."""
+    import os
+    from pathlib import Path
+    from hermes_cli import middleware, plugins
+    from hermes_constants import get_hermes_home
+
+    home = Path(get_hermes_home()).resolve()
+    expected = home / "plugins" / "model-fallback-heuristic"
+    if os.environ.get("HERMES_HOME") and Path(os.environ["HERMES_HOME"]).resolve() != home:
+        raise SystemExit("Hermes is running under a different profile")
+    if Path(__file__).resolve().parent != expected.resolve() or not load_hermes_config():
+        raise SystemExit("Unexpected plugin location or unreadable configuration")
+    if os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1" or not (
+        hasattr(middleware, "_DownstreamExecutionError")
+        and "transform_api_error_classification" in plugins.VALID_HOOKS
+    ):
+        raise SystemExit("This plugin needs compatible in-process Hermes recovery hooks")
+    if not plugins.has_middleware("llm_request") or not plugins.has_middleware("llm_execution"):
+        raise SystemExit("Hermes did not activate both required middleware stages")
+    print(f"Hermes home: {home}")
+    print(f"Plugin directory: {expected}")
+    print("Verified model-fallback-heuristic 0.4.1")
+
+
+def cmd_check_handoff(args):
+    """Exercise this host's middleware and classifier without a provider client."""
+    from agent.error_classifier import classify_api_error
+    from hermes_cli.middleware import run_llm_execution_middleware
+
+    cmd_verify_install(args)
+    settings = get_plugin_settings(load_hermes_config())
+    if not health.active(settings) or not settings.get("strict_free_only"):
+        raise SystemExit("Enable strict routing before the smoke test")
+    calls = []
+
+    def simulated_provider(payload):
+        calls.append(True)
+
+    try:
+        run_llm_execution_middleware({"model": health.HANDOFF}, simulated_provider,
+                                     provider="openrouter", model="probe:free")
+    except health.RouteUnavailable as error:
+        verdict = classify_api_error(error, provider="openrouter", model="probe:free")
+        if (not calls and verdict.reason.value == "server_error" and verdict.should_fallback
+                and not verdict.retryable and not verdict.should_rotate_credential):
+            print("Native fallback handoff passed (zero provider calls)")
+            return
+    raise SystemExit("Native fallback handoff did not pass. Keep the existing installation.")
+
+
 def cmd_doctor(args):
     print(doctor_text(load_hermes_config(), args.refresh, args.json))
 
@@ -1081,6 +1134,8 @@ def cmd_reset_health(args):
 
 
 _SUBCOMMANDS = {
+    "verify-install": cmd_verify_install,
+    "check-handoff": cmd_check_handoff,
     "doctor": cmd_doctor,
     "reset-health": cmd_reset_health,
     **dict.fromkeys((None, "", "list", "ls", "status"), cmd_fallback_list),

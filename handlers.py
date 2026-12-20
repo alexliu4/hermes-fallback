@@ -8,6 +8,7 @@ else:
     import reliability as health
 
 import copy
+from contextlib import ExitStack
 import json
 import logging
 import shlex
@@ -571,6 +572,30 @@ def handle_providers(args: dict[str, Any], **kwargs: Any) -> str:
 # ─── Lifecycle Hooks & Middleware ───────────────────────────────────────────
 
 
+def _save_refresh(before, refreshed):
+    """Do not overwrite a profile edit or a newer refresh during network I/O."""
+    if before == refreshed:
+        return
+    # Hermes uses re-entrant process and file locks in this order. Keep all
+    # catalog probes outside the lock. Remote backends own their version checks.
+    with ExitStack() as stack:
+        try:
+            from hermes_cli.config import (
+                _CONFIG_LOCK, _path_write_lock, get_config_path, supports_file_tooling,
+            )
+        except ImportError:
+            pass
+        else:
+            stack.enter_context(_CONFIG_LOCK)
+            if supports_file_tooling():
+                stack.enter_context(_path_write_lock(get_config_path(), "config"))
+        current = load_hermes_config()
+        if current != before and current is not refreshed:
+            logger.info("Profile changed while resolving fallback routes. Deferring refresh.")
+            return
+        save_hermes_config(refreshed)
+
+
 def on_session_start_hook(**kwargs: Any) -> Optional[str]:
     """Hook: ``on_session_start`` — ensures primary model and fallback_providers are synced before any LLM call,
     and on first launch runs the free-model provider check to guide the user."""
@@ -581,7 +606,9 @@ def on_session_start_hook(**kwargs: Any) -> Optional[str]:
         settings = get_plugin_settings(cfg)
         if not settings.get("enabled", True) or not settings.get("auto_sync_config", True):
             return None
-        ensure_available_model_or_fallback(config=cfg, save=True)
+        before = copy.deepcopy(cfg)
+        ensure_available_model_or_fallback(config=cfg, save=False)
+        _save_refresh(before, cfg)
         if is_first_launch(cfg) and not _FIRST_LAUNCH_BANNER_SHOWN:
             _FIRST_LAUNCH_BANNER_SHOWN = True
             report = check_free_model_providers(config=cfg, allow_network=False)
@@ -623,14 +650,17 @@ def pre_llm_call_hook(**kwargs: Any) -> None:
                 exclude_providers=list(_SESSION_UNAVAILABLE_PROVIDERS),
                 exclude_models=list(_SESSION_UNAVAILABLE_MODELS),
             )
-            if cfg != before:
-                save_hermes_config(cfg)
+            _save_refresh(before, cfg)
     except Exception as exc:
         logger.debug("pre_llm_call_hook skipped: %s", exc)
 
 
 def classify_degraded_endpoint(**kwargs: Any) -> Optional[dict[str, Any]]:
     """Give Hermes a same-turn fallback verdict for NVIDIA's misleading 400 only."""
+    if isinstance(kwargs.get("error"), health.RouteUnavailable):
+        return {"reason": "server_error", "retryable": False, "should_compress": False,
+                "should_rotate_credential": False, "should_fallback": True,
+                "message": "Local preflight excluded the current route. Try the next provider."}
     if str(kwargs.get("status_code")) != "400" or kwargs.get("provider") != "openrouter":
         return None
     body = kwargs.get("error_body") or getattr(kwargs.get("error"), "body", None) or {}
@@ -681,7 +711,7 @@ def api_request_error_hook(**kwargs: Any) -> None:
         kind = health.classify(status_code, reason, detail)
         if kind == "unknown" and _is_provider_wide_failure(reason=reason, error_text=detail):
             kind = "quota"
-        if kind == "request" or failed_model == health.BLOCKED:
+        if kind == "request" or failed_model in (health.BLOCKED, health.HANDOFF) or isinstance(error, health.RouteUnavailable):
             return
         if health.active(settings):
             headers = kwargs.get("headers") or {}
@@ -691,8 +721,7 @@ def api_request_error_hook(**kwargs: Any) -> None:
             if kind != "unknown" and settings.get("auto_sync_config", True):
                 previous = copy.deepcopy(cfg)
                 sync_fallback_chain_to_config(cfg, save=False)
-                if previous != cfg:
-                    save_hermes_config(cfg)
+                _save_refresh(previous, cfg)
             return
         provider_wide_failure = _is_provider_wide_failure(
             reason=reason, status_code=status_code, error_text=detail)
@@ -725,7 +754,8 @@ def _guard(request, cfg, settings, provider, base):
     reason = policy.inspect(provider, model, base, tools=tools)["skip"]
     if not reason:
         return request
-    for item in get_fallback_chain(cfg):
+    chain = get_fallback_chain(cfg)
+    for item in chain:
         if normalize_provider_name(item.get("provider")) != provider:
             continue
         alternative = item.get("model")
@@ -737,6 +767,14 @@ def _guard(request, cfg, settings, provider, base):
         if policy.allowed(provider, alternative, base, tools=tools):
             logger.info("Fallback %s/%s skipped (%s), selecting %s", provider, model, reason, alternative)
             return dict(request, model=alternative)
+    if provider and settings.get("allow_provider_switch", True):
+        for item in chain:
+            other = normalize_provider_name(item.get("provider"))
+            if other and other != provider and policy.allowed(
+                    other, item.get("model"), item.get("base_url"), tools=tools):
+                # Never give the current authenticated client another provider's
+                # model or payload. Hermes rebuilds both from the original turn.
+                return {"model": health.HANDOFF}
     if settings.get("strict_free_only"):
         logger.warning("Blocked route %s/%s (%s), no eligible same-provider backup", provider, model, reason)
         return {"model": health.BLOCKED}
@@ -752,6 +790,13 @@ def _strict_payload(request):
         if body is not request and "model" in body:
             return False
     return True
+
+
+def _runtime_snapshot():
+    cfg = load_hermes_config()
+    if not isinstance(cfg, dict) or not cfg:
+        raise ValueError("Cannot verify routing policy")
+    return cfg, get_plugin_settings(cfg)
 
 
 def llm_request_middleware(
@@ -771,8 +816,7 @@ def llm_request_middleware(
         provider = normalize_provider_name(
             kwargs.get("provider") or getattr(context, "provider", None) or ""
         )
-        cfg = load_hermes_config()
-        settings = get_plugin_settings(cfg)
+        cfg, settings = _runtime_snapshot()
         if not settings.get("enabled", True):
             return None if is_hermes_v1 else request
         fp_list = get_fallback_chain(cfg)
@@ -832,7 +876,7 @@ def llm_request_middleware(
             )
         return updated_req if changed else request
     except Exception as exc:
-        if locals().get("settings", {}).get("strict_free_only"):
+        if "settings" not in locals() or settings.get("strict_free_only"):
             blocked = {"model": health.BLOCKED}
             return {"request": blocked, "source": "model-fallback-heuristic"} if is_hermes_v1 else blocked
         logger.debug("llm_request_middleware skipped: %s", exc)
@@ -851,23 +895,26 @@ def llm_execution_middleware(
     effective_next = next_call or call_next
     if effective_next is None:
         return None
-    cfg = load_hermes_config()
-    settings = get_plugin_settings(cfg)
-    if not settings.get("enabled", True):
-        return effective_next(request)
-    provider = normalize_provider_name(kwargs.get("provider") or getattr(context, "provider", ""))
-    if health.active(settings) and settings.get("strict_free_only"):
-        # Hermes falls through to the terminal call on pre-dispatch exceptions.
-        # Return without invoking next_call when verification fails.
-        try:
-            if request.get("model") == health.BLOCKED or not _strict_payload(request):
+    try:
+        cfg, settings = _runtime_snapshot()
+        provider = normalize_provider_name(kwargs.get("provider") or getattr(context, "provider", ""))
+        model = request.get("model")
+        if model == health.BLOCKED:
+            return None
+        if health.active(settings) and model != health.HANDOFF:
+            if settings.get("strict_free_only") and not _strict_payload(request):
                 return None
             request = _guard(request, cfg, settings, provider, kwargs.get("base_url"))
-            if request.get("model") == health.BLOCKED:
-                return None
-        except Exception:
-            logger.warning("Strict fallback verification failed, request blocked")
-            return None
+        decision = request.get("model")
+    except Exception:
+        logger.warning("Routing verification failed. Request withheld until config is readable.")
+        return None
+    if decision == health.HANDOFF:
+        return health.handoff()
+    if decision == health.BLOCKED:
+        return None
+    if not settings.get("enabled", True):
+        return effective_next(request)
     model = request.get("model") or kwargs.get("model") or getattr(context, "model", "")
     started = time.time()
     try:
