@@ -1,5 +1,5 @@
 name: model-fallback-heuristic
-version: 0.3.1
+version: 0.4.0
 manifest_version: 2
 api_version: 1
 description: "Multi-provider heuristic model fallback and automatic failover routing across all configured providers (parameter count, context window, cost/budget ceiling, cross-provider diversity, release recency, flash tier, tool support, provider preference, and reasoning effort) — works seamlessly with or without an LLM call."
@@ -24,6 +24,7 @@ provides_hooks:
   - on_session_start
   - pre_llm_call
   - api_request_error
+  - transform_api_error_classification
 
 provides_middleware:
   - llm_request
@@ -66,6 +67,14 @@ config_schema:
     type: bool
     default: false
     description: "Exclude the currently active primary provider from materialized fallback_providers for strict cross-provider quota failover."
+  reliability:
+    type: bool
+    default: false
+    description: "Check endpoint and authentication readiness and persist temporary cooldowns."
+  strict_free_only:
+    type: bool
+    default: false
+    description: "Require verified free Nous or OpenRouter routes, including primary and manual entries."
   free_only:
     type: bool
     default: false

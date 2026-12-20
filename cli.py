@@ -16,6 +16,11 @@ All subcommands run locally and deterministically without requiring any LLM call
 
 from __future__ import annotations
 
+if __package__:
+    from . import reliability as health
+else:
+    import reliability as health
+
 import argparse
 import copy
 import json
@@ -117,6 +122,9 @@ def _write_chain(config: Dict[str, Any], chain: List[Dict[str, Any]]) -> None:
         else:
             fp_entries.append(e)
 
+    config.pop("fallback_parked_routes", None)
+    config.pop("fallback_saved_legacy", None)
+    config.pop("fallback_heuristic_rules", None)
     config["fallback_providers"] = fp_entries
     if fm_entries:
         config["fallback_model"] = fm_entries
@@ -290,6 +298,8 @@ def cmd_fallback_add(args) -> None:
         chain.append(entry)
         cfg["fallback_heuristics"] = True
         _write_chain(cfg, chain)
+        if get_plugin_settings(cfg).get("strict_free_only"):
+            sync_fallback_chain_to_config(cfg, save=False)
         save_hermes_config(cfg)
         print(f"\n  Added fallback: {_format_entry(entry)}")
         print(f"  Chain is now {_entries(len(chain))} long.\n")
@@ -333,6 +343,8 @@ def cmd_fallback_add(args) -> None:
         return
     chain.append(new_entry)
     _write_chain(cfg, chain)
+    if get_plugin_settings(cfg).get("strict_free_only"):
+        sync_fallback_chain_to_config(cfg, save=False)
     save_hermes_config(cfg)
     print(f"\n  Added fallback: {_format_entry(new_entry)}")
     print(f"  Chain is now {_entries(len(chain))} long.\n")
@@ -377,6 +389,8 @@ def cmd_fallback_remove(args) -> None:
 
     removed = chain.pop(idx)
     _write_chain(config, chain)
+    if get_plugin_settings(config).get("strict_free_only"):
+        sync_fallback_chain_to_config(config, save=False)
     save_hermes_config(config)
     print(f"\n  Removed fallback: {_format_entry(removed)}")
     print(
@@ -402,6 +416,8 @@ def cmd_fallback_clear(args) -> None:
         if resp not in {"y", "yes"}:
             print("  Cancelled — no change.")
             return
+    config.pop("fallback_parked_routes", None)
+    config.pop("fallback_saved_legacy", None)
     _write_chain(config, [])
     config.pop("fallback_model", None)
     save_hermes_config(config)
@@ -429,6 +445,7 @@ def cmd_fallback_heuristics(args) -> None:
 
     if action_norm in ("off", "disable", "false", "0"):
         cfg["fallback_heuristics"] = False
+        sync_fallback_chain_to_config(cfg, save=False)
         save_hermes_config(cfg)
         update_plugin_settings({"enabled": False}, sync_chain=False)
         print("\n  Fallback heuristics: DISABLED (default)")
@@ -912,6 +929,11 @@ def setup_cli_parser(parser: argparse.ArgumentParser) -> None:
     """Configure argparse subparsers for ``hermes fallback-heuristic`` / ``hermes fallback``."""
     subparsers = parser.add_subparsers(dest="fallback_command")
 
+    doctor = subparsers.add_parser("doctor", help="Inspect routing eligibility without inference")
+    doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--refresh", action="store_true", help="Refresh pricing and endpoint metadata")
+    subparsers.add_parser("reset-health", help="Clear this profile's temporary route cooldowns")
+
     # list / status
     subparsers.add_parser("list", aliases=["ls", "status"], help="Show primary model, heuristic settings, and fallback chain")
 
@@ -1006,7 +1028,61 @@ def _cmd_off(args) -> None:
     cmd_fallback_heuristics(args)
 
 
+def doctor_text(cfg, refresh=False, as_json=False):
+    settings = get_plugin_settings(cfg)
+    if refresh:
+        health.h.clear_candidate_cache()
+        health._endpoint_cache.clear()
+    policy = health.Policy(cfg, settings)
+    primary = cfg.get("model") or {}
+    rows = []
+    def inspect(role, entry):
+        provider = normalize_provider_name(entry.get("provider"))
+        model = str(entry.get("model") or entry.get("default") or "")
+        if not provider or not model:
+            return
+        checks = policy.inspect(provider, model, entry.get("base_url"),
+                                tools=settings.get("require_tools", True))
+        rows.append(dict(role=role, provider=provider, model=model, **checks))
+
+    if isinstance(primary, dict):
+        inspect("primary", primary)
+    for entry in get_fallback_chain(cfg):
+        inspect("fallback", entry)
+    for slot in cfg.get("fallback_parked_routes", []):
+        inspect("parked", slot["entry"])
+    report = {"enabled": is_fallback_heuristics_enabled(cfg),
+              "reliability": bool(health.active(settings)),
+              "strict_free_only": policy.strict, "routes": rows,
+              "cooldowns": [{"provider": p, "model": m or "*", "reason": reason, "seconds": sec}
+                            for (p, m), (reason, sec) in policy.failed.items()]}
+    if as_json:
+        return json.dumps(report, indent=2)
+    lines = ["Heuristics: {enabled}   Reliability: {reliability}   Strict free: {strict_free_only}".format(**report)]
+    for row in rows:
+        decision = row["skip"] or ("eligible after sync" if row["role"] == "parked" else "eligible")
+        lines.append("{role}  {provider}/{model}  auth={auth}  price={price}  health={health}".format(**row)
+                     + " => " + decision)
+    for item in report["cooldowns"]:
+        lines.append("Cooldown {provider}/{model}: {reason} ({seconds}s)".format(**item))
+    if any(r["provider"] == "nous" and r["auth"] in ("missing", "expired") for r in rows):
+        lines.append("Reauthenticate Nous with hermes model and then sync.")
+    return "\n".join(lines)
+
+
+def cmd_doctor(args):
+    print(doctor_text(load_hermes_config(), args.refresh, args.json))
+
+
+def cmd_reset_health(args):
+    health.clear()
+    health._endpoint_cache.clear()
+    print("Cleared local cooldowns. Run hermes fallback-heuristic sync to refresh routes.")
+
+
 _SUBCOMMANDS = {
+    "doctor": cmd_doctor,
+    "reset-health": cmd_reset_health,
     **dict.fromkeys((None, "", "list", "ls", "status"), cmd_fallback_list),
     "add": cmd_fallback_add,
     **dict.fromkeys(("remove", "rm"), cmd_fallback_remove),

@@ -16,6 +16,11 @@ Provides:
 
 from __future__ import annotations
 
+if __package__:
+    from . import reliability as health
+else:
+    import reliability as health
+
 import copy
 import logging
 from typing import Any, Optional
@@ -85,6 +90,8 @@ DEFAULT_HEURISTIC_SETTINGS: dict[str, Any] = {
     "reasoning_effort": "",
     "max_candidates": 3,
     "auto_sync_config": True,
+    "reliability": False,
+    "strict_free_only": False,
     "auto_switch_primary_when_unavailable": False,
     "first_launch_completed": False,
 }
@@ -329,6 +336,8 @@ def update_plugin_settings(
             "require_tools",
             "flash_only",
             "auto_sync_config",
+            "reliability",
+            "strict_free_only",
             "auto_switch_primary_when_unavailable",
             "first_launch_completed",
         ):
@@ -359,7 +368,9 @@ def update_plugin_settings(
         cfg["fallback_heuristics"] = bool(settings["enabled"])
 
     effective = get_plugin_settings(cfg)
-    if sync_chain and effective.get("auto_sync_config", True) and effective.get("enabled", True):
+    if sync_chain and effective.get("auto_sync_config", True) and (
+        effective.get("enabled", True) or "enabled" in normalized_keys
+    ):
         sync_fallback_chain_to_config(cfg, save=False)
 
     if save:
@@ -574,6 +585,9 @@ def get_stored_fallback_rules(config: dict[str, Any] | None) -> list[dict[str, A
     fp_candidates = (
         [fp_raw] if isinstance(fp_raw, dict) else fp_raw if isinstance(fp_raw, list) else []
     )
+    fp_candidates = list(fp_candidates)
+    for slot in config.get("fallback_parked_routes", []):
+        fp_candidates.insert(slot["index"], slot["entry"])
     for entry in fp_candidates:
         if isinstance(entry, dict):
             if entry.get("_managed_by_heuristic_plugin") and config.get("fallback_heuristic_rules"):
@@ -592,7 +606,7 @@ def get_stored_fallback_rules(config: dict[str, Any] | None) -> list[dict[str, A
                     seen.add(ident)
                     rules.append(copy.deepcopy(entry))
 
-    fm_raw = config.get("fallback_model")
+    fm_raw = config.get("fallback_saved_legacy", config.get("fallback_model"))
     fm_candidates = (
         [fm_raw] if isinstance(fm_raw, dict) else fm_raw if isinstance(fm_raw, list) else []
     )
@@ -699,6 +713,7 @@ def sync_fallback_chain_to_config(
     )
     excl_models = {str(m).strip().lower() for m in exclude_models if str(m).strip()}
 
+    policy = health.Policy(cfg, settings) if health.active(settings) and heuristics_on else None
     raw_fp = cfg.get("fallback_providers")
     fp_list = [raw_fp] if isinstance(raw_fp, dict) else list(raw_fp) if isinstance(raw_fp, list) else []
 
@@ -730,10 +745,18 @@ def sync_fallback_chain_to_config(
         elif model_val:
             user_static_entries.append(copy.deepcopy(entry))
 
+    # Park excluded manual entries with their original positions, never discard them.
+    for slot in cfg.pop("fallback_parked_routes", []):
+        entry = slot["entry"]
+        if not any(_entry_identity(e) == _entry_identity(entry) for e in user_static_entries):
+            user_static_entries.insert(slot["index"], entry)
+
     if declarative_rules:
         cfg["fallback_heuristic_rules"] = copy.deepcopy(declarative_rules)
 
     if not heuristics_on:
+        if "fallback_saved_legacy" in cfg:
+            cfg["fallback_model"] = cfg.pop("fallback_saved_legacy")
         # When heuristics are turned off, keep only user static entries (plus any static fallback on rules)
         restored: list[dict[str, Any]] = list(user_static_entries)
         cfg["fallback_providers"] = restored
@@ -743,15 +766,30 @@ def sync_fallback_chain_to_config(
 
     # Filter user static entries to those whose providers are available and not excluded
     usable_static: list[dict[str, Any]] = []
-    for st in user_static_entries:
+    for index, st in enumerate(user_static_entries):
         st_prov = normalize_provider_name(st.get("provider") or st.get("model_provider"))
         st_mod = str(st.get("model") or "").strip()
-        if not st_prov or not st_mod:
-            continue
-        if st_prov in excl_provs or st_mod.lower() in excl_models:
-            continue
-        if is_provider_available(st_prov, config=cfg):
+        eligible = (st_prov and st_mod and st_prov not in excl_provs
+                    and st_mod.lower() not in excl_models
+                    and (policy.allowed(st_prov, st_mod, st.get("base_url"),
+                                        tools=settings.get("require_tools", True))
+                         if policy else is_provider_available(st_prov, config=cfg)))
+        if eligible:
             usable_static.append(st)
+        else:
+            cfg.setdefault("fallback_parked_routes", []).append({"index": index, "entry": st})
+
+    if policy and policy.strict and "fallback_model" in cfg:
+        # The legacy key is also read independently by core.
+        cfg["fallback_saved_legacy"] = cfg.pop("fallback_model")
+    if "fallback_saved_legacy" in cfg:
+        legacy = cfg["fallback_saved_legacy"]
+        if policy and policy.strict:
+            for item in _iter_fallback_entries(legacy, config=cfg):
+                if policy.allowed(item.get("provider"), item.get("model", ""), item.get("base_url")):
+                    usable_static.append(dict(item, _managed_by_heuristic_plugin=True))
+        else:
+            cfg["fallback_model"] = cfg.pop("fallback_saved_legacy")
 
     # Resolve declarative heuristic rules (or synthesize a rule from plugin settings if none exist)
     rules_to_resolve = list(declarative_rules)
@@ -794,12 +832,17 @@ def sync_fallback_chain_to_config(
                 # Provider switching must preserve the original pricing policy,
                 # including alias-based and nested free-only settings.
 
+        if policy and policy.strict:
+            crit_obj.free_only, crit_obj.paid_only = True, False
         if crit_obj.free_only:
             requested = list(crit_obj.providers)
             if not requested:
                 requested = (discover_existing_providers(config=cfg)
                              if crit_obj.provider in MULTI_PROVIDER_TOKENS else [crit_obj.provider])
-            available = [p for p in requested if is_provider_available(p, config=cfg)]
+            available = [p for p in requested if (
+                (not policy.strict or p in health.BASES) and
+                health.auth(p, cfg) in ("authenticated", "configured")
+                if policy else is_provider_available(p, config=cfg))]
             if not available:
                 continue
             crit_obj.providers = tuple(available)
@@ -811,7 +854,7 @@ def sync_fallback_chain_to_config(
         if primary_provider and primary_model:
             rule_copy["_exclude_routes"] = [(primary_provider, primary_model.lower())]
 
-        resolved_list = resolve_fallback_entry(rule_copy, config=cfg)
+        resolved_list = resolve_fallback_entry(rule_copy, config=cfg, policy=policy)
         for item in resolved_list:
             # Skip if identical to the active primary model on the same provider
             item_prov = normalize_provider_name(item.get("provider"))
@@ -896,7 +939,9 @@ def resolve_best_available_model(
         "providers": list(criteria.providers),
         "criteria": criteria.to_dict(),
     }
-    return resolve_fallback_entry(entry, max_candidates=criteria.max_candidates, config=cfg)
+    settings = get_plugin_settings(cfg)
+    policy = health.Policy(cfg, settings) if health.active(settings) else None
+    return resolve_fallback_entry(entry, max_candidates=criteria.max_candidates, config=cfg, policy=policy)
 
 
 def switch_model_with_heuristic(
@@ -1025,7 +1070,8 @@ def ensure_available_model_or_fallback(
         if auto_switch_primary_when_unavailable is not None
         else bool(settings.get("auto_switch_primary_when_unavailable", False))
     )
-    if primary_unavailable and should_switch_primary:
+    # A transient failure must not replace the saved primary in recovery mode.
+    if primary_unavailable and should_switch_primary and not health.active(settings):
         switched = switch_model_with_heuristic(
             config=cfg,
             save=save,

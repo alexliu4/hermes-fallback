@@ -887,7 +887,7 @@ class TestHermesPluginRegistrationAndValidation(unittest.TestCase):
                 "fallback_heuristic_providers",
             },
         )
-        self.assertEqual(set(hooks), {"on_session_start", "pre_llm_call", "api_request_error"})
+        self.assertEqual(set(hooks), {"on_session_start", "pre_llm_call", "api_request_error", "transform_api_error_classification"})
         self.assertEqual(set(middlewares), {"llm_request", "llm_execution"})
         self.assertIn("fallback", commands)
         self.assertIn("fallback-heuristic", commands)

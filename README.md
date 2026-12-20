@@ -1,3 +1,5 @@
+**Fork installation** — See [Reliability mode, testing and rollback](RELIABILITY.md) for this branch. The catalog instructions below install upstream.
+
 <p align="center">
   <img src="assets/cover.png" alt="Model Fallback Heuristic (model-fallback-heuristic) — Dynamic model switching for Hermes Agent" width="100%" />
 </p>

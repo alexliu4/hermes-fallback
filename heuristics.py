@@ -2920,6 +2920,7 @@ def resolve_fallback_entry(
     entry: dict[str, Any],
     max_candidates: Optional[int] = None,
     config: Optional[dict[str, Any]] = None,
+    *, policy=None,
 ) -> list[dict[str, Any]]:
     """Resolve a raw fallback entry into one or more concrete fallback entries.
 
@@ -2999,6 +3000,10 @@ def resolve_fallback_entry(
     if entry_effort is None and criteria.reasoning_effort is not None:
         entry_effort = criteria.reasoning_effort
 
+    if policy:
+        # Eliminate bad routes before the per-provider cap so a second model can win.
+        ranked = [c for c in ranked if policy.allowed(
+            c.provider, c.id, entry.get("base_url"), tools=criteria.require_tools)]
     selected = select_top_candidates(ranked, criteria, limit)
     resolved: list[dict[str, Any]] = []
     for rank, cand in enumerate(selected):

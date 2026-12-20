@@ -49,6 +49,7 @@ try:
     )
     from .handlers import (
         api_request_error_hook,
+        classify_degraded_endpoint,
         handle_configure,
         handle_providers,
         handle_resolve,
@@ -147,6 +148,7 @@ except ImportError:
     )
     from handlers import (  # type: ignore
         api_request_error_hook,
+        classify_degraded_endpoint,
         handle_configure,
         handle_providers,
         handle_resolve,
@@ -273,6 +275,11 @@ def register(ctx: Any) -> None:
     ctx.register_hook("on_session_start", on_session_start_hook)
     ctx.register_hook("pre_llm_call", pre_llm_call_hook)
     ctx.register_hook("api_request_error", api_request_error_hook)
+    try:
+        ctx.register_hook("transform_api_error_classification", classify_degraded_endpoint)
+    except (ValueError, KeyError):
+        # Older cores can still guard future calls through request middleware.
+        pass
 
     # 3. Middleware (declared in plugin.yaml provides_middleware)
     ctx.register_middleware("llm_request", llm_request_middleware)
